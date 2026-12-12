@@ -4,19 +4,15 @@ A VFD "analog" clock sold on AliExpress: a round VFD tube with 60 positions in t
 (hands) and the numerals 1–12, driven by an ESP8285 module. The tube sits on the back of the
 PCB, all components on the front. Power comes from USB-C (power only, no USB data).
 
-Everything below was derived by static analysis of the stock firmware and confirmed on the
-clock, unless marked otherwise.
-
 ## Components
 
 | Part | Function |
 |---|---|
-| ESP-12H module (ESP8285N08) | MCU with 1 MB embedded flash (DOUT, 40 MHz), 26 MHz crystal |
-| Princeton PT6315 | VFD controller, 3-wire serial, 12 grids × 16 segments, 8 brightness steps |
-| Epson RX-8025T | I²C real-time clock, temperature compensated, CR1220 backup cell |
-| LDR (R11) | ambient light, on the ADC |
-| STK17 3.3 (U5) | 3.3 V regulator |
-| "1208" SOIC-8 + 2 × 10 µH | tube supply (filament and high voltage), not identified |
+| ESP-12H module (ESP8285) | MCU with 1 MB embedded flash |
+| Princeton PT6315 | VFD controller, 12 grids × 16 segments, 8 brightness steps |
+| Epson RX-8025T | real-time clock with CR1220 backup cell |
+| LDR | ambient light |
+| Tube supply | filament and high voltage, switched by the MCU |
 | Key1, Key2 | push buttons; Key2 is the one next to the PT6315 |
 
 ## GPIO map
@@ -33,8 +29,7 @@ clock, unless marked otherwise.
 | 15 | set high before the PT6315 is initialized (purpose unknown) |
 | A0 | LDR |
 
-GPIO9 and GPIO10 are not on the programming header. GPIO9 is the third pad from the left in
-the module's bottom row (antenna up).
+GPIO9 and GPIO10 are not on the programming header.
 
 ## Programming header
 
@@ -96,10 +91,9 @@ The stock firmware drives GPIO9 with 25 kHz PWM at duty 20/255 (7.8 %) and switc
 | On | PWM on, 500 ms, GPIO10 high |
 | Off | GPIO10 low, 500 ms, PWM off (the display fades out) |
 
-Most likely GPIO9 drives the filament (5 V × √(20/255) ≈ 1.4 V RMS) and GPIO10 enables the
-high voltage. This is inferred from the duty cycle and the order, not measured. A GPIO9 stuck
-high would put 5 V DC on the filament; the firmware is built so that this cannot happen (see
-[firmware.md](firmware.md#tube-supply)).
+GPIO9 most likely drives the filament (5 V × √(20/255) ≈ 1.4 V RMS) and GPIO10 enables the
+high voltage. A GPIO9 stuck high would put 5 V DC on the filament, which the firmware
+prevents (see [firmware.md](firmware.md#tube-supply)).
 
 ## RTC: RX-8025T
 
@@ -107,10 +101,7 @@ Registers 0x00–0x06 hold seconds to year in BCD (weekday one-hot, bit 0 = Sund
 0x0E bit 1 (VLF) marks the time invalid after the oscillator stopped. Writing the time restarts
 the RTC's sub-second counter, so a write at a second boundary keeps the RTC in phase.
 
-The clock arrived with the RTC running but about six years behind: the stock firmware never set
-it from NTP.
-
 ## Light sensor
 
-The LDR is read on the ADC (0–1023); higher means brighter. Readings seen indoors: about
-80–480. The stock firmware sets brightness = min(adc / 50, 7).
+The LDR is read on the ADC (0–1023); higher means brighter, about 80–480 indoors. The stock
+firmware sets brightness = min(adc / 50, 7).

@@ -39,24 +39,13 @@ typedef struct {
     uint32_t crc;              // CRC-32 over all bytes before it
 } settings_record;
 
-#define SETTINGS_MAGIC 0x3246564Fu   // "OVF2"; version 1 ("OVFS", no time zone) is migrated
+#define SETTINGS_MAGIC 0x3246564Fu   // "OVF2"
 
 void settings_defaults(settings_t *s);            // values from config.h
 bool settings_valid(const settings_t *s);
 uint32_t crc32(const void *data, uint32_t len);   // IEEE 802.3, as zlib.crc32
 bool settings_record_ok(const settings_record *r);
 void settings_record_seal(settings_record *r);    // sets magic and crc
-
-// Version 1 record, read once to migrate (night, brightness and seconds settings are kept).
-typedef struct {
-    uint32_t magic;            // SETTINGS_MAGIC_V1
-    uint32_t seq;
-    uint8_t s[8];              // the first 8 bytes of settings_t
-    uint8_t pad[12];
-    uint32_t crc;
-} settings_record_v1;
-#define SETTINGS_MAGIC_V1 0x5346564Fu   // "OVFS"
-bool settings_migrate_v1(const settings_record_v1 *old, settings_t *s);
 
 #ifndef HOST_TEST
 extern settings_t settings;                       // current values

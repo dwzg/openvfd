@@ -319,20 +319,6 @@ static void test_settings(void) {
     memset(t.tz_name, 'A', sizeof(t.tz_name));
     CHECK(!settings_valid(&t), "unterminated zone name rejected");
 
-    settings_record_v1 v1;
-    memset(&v1, 0, sizeof(v1));
-    v1.magic = SETTINGS_MAGIC_V1;
-    v1.seq = 3;
-    const uint8_t old_s[8] = {22, 7, 45, 0, 5, 60, 0, 0};   // night 22-07, wake 45, level 5
-    memcpy(v1.s, old_s, 8);
-    v1.crc = crc32(&v1, 28);
-    settings_t mig;
-    CHECK(settings_migrate_v1(&v1, &mig) && mig.night_off_hour == 22 && mig.night_on_hour == 7 &&
-              mig.night_wake_s == 45 && mig.brightness_fixed == 5 && mig.brightness_step == 60 &&
-              mig.show_seconds == 0 && strcmp(mig.tz_name, "Europe/Berlin") == 0,
-          "v1 migration keeps settings, adds default zone");
-    v1.crc ^= 1;
-    CHECK(!settings_migrate_v1(&v1, &mig), "v1 with bad CRC not migrated");
     printf("settings: ok\n");
 }
 

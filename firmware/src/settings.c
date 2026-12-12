@@ -14,7 +14,6 @@
 
 _Static_assert(sizeof(settings_t) == 88, "settings_t layout");
 _Static_assert(sizeof(settings_record) == 100, "settings_record layout");
-_Static_assert(sizeof(settings_record_v1) == 32, "settings_record_v1 layout");
 
 static void str_copy(char *dst, const char *src, uint32_t len) {
     uint32_t i = 0;
@@ -49,22 +48,6 @@ bool ICACHE_FLASH_ATTR settings_valid(const settings_t *s) {
            s->brightness_step >= 10 && s->brightness_step <= 200 && s->show_seconds <= 1 &&
            str_ok(s->tz_name, sizeof(s->tz_name)) && str_ok(s->tz_posix, sizeof(s->tz_posix)) &&
            tz_parse(s->tz_posix, &(tz_rule){0});
-}
-
-bool ICACHE_FLASH_ATTR settings_migrate_v1(const settings_record_v1 *old, settings_t *s) {
-    if (old->magic != SETTINGS_MAGIC_V1 ||
-        old->crc != crc32(old, offsetof(settings_record_v1, crc))) {
-        return false;
-    }
-    settings_defaults(s);
-    s->night_off_hour = old->s[0];
-    s->night_on_hour = old->s[1];
-    s->night_wake_s = (uint16_t)(old->s[2] | old->s[3] << 8);
-    s->brightness_fixed = old->s[4];
-    s->brightness_step = old->s[5];
-    s->show_seconds = old->s[6];
-    if (!settings_valid(s)) settings_defaults(s);
-    return true;
 }
 
 uint32_t ICACHE_FLASH_ATTR crc32(const void *data, uint32_t len) {
@@ -111,25 +94,9 @@ void ICACHE_FLASH_ATTR settings_load(void) {
         current_seq = b.seq;
         current_addr = SETTINGS_SECTOR_B;
     } else {
-        // No version 2 record: migrate a version 1 record, or start from the defaults.
-        settings_record_v1 v1a, v1b;
-        const bool v_a = spi_flash_read(SETTINGS_SECTOR_A, (uint32 *)&v1a, sizeof(v1a)) ==
-                             SPI_FLASH_RESULT_OK && settings_migrate_v1(&v1a, &settings);
-        const bool v_b = spi_flash_read(SETTINGS_SECTOR_B, (uint32 *)&v1b, sizeof(v1b)) ==
-                             SPI_FLASH_RESULT_OK && settings_migrate_v1(&v1b, &settings);
+        settings_defaults(&settings);
         current_seq = 0;
         current_addr = 0;
-        if (v_a && (!v_b || (int32_t)(v1a.seq - v1b.seq) > 0)) {
-            settings_migrate_v1(&v1a, &settings);
-            current_seq = v1a.seq;
-            current_addr = SETTINGS_SECTOR_A;
-        } else if (v_b) {
-            settings_migrate_v1(&v1b, &settings);
-            current_seq = v1b.seq;
-            current_addr = SETTINGS_SECTOR_B;
-        } else {
-            settings_defaults(&settings);
-        }
     }
     tz_parse(settings.tz_posix, &settings_tz);   // valid: checked by settings_valid()
 }

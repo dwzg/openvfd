@@ -1,4 +1,4 @@
-// Trial boot after an OTA update (concept: docs/ota-rollback.md).
+// Trial boot after an OTA update (docs/firmware.md#rollback).
 //
 // Before switching slots, the OTA code writes a trial record {previous slot, trial slot} to
 // flash. Every start of the trial slot clears one bit of the record's attempt word (flash

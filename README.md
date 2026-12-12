@@ -45,8 +45,8 @@ signed with it.
 ## Documentation
 
 - [Hardware reference](docs/hardware.md): components, GPIO map, segment map, tube supply
-- [Firmware notes](docs/firmware.md): design, flash layout, OTA, serial flashing, stock firmware
-- [OTA rollback](docs/ota-rollback.md): design and tests
+- [Firmware](docs/firmware.md): structure, time zones, buttons, configuration page, flash
+  layout, updates and rollback, serial flashing, stock firmware backup
 
 ## License
 

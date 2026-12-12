@@ -1,14 +1,13 @@
 // 25 kHz PWM on GPIO9 from timer FRC1, one NMI per period.
 //
 // FRC1 runs from the fixed 80 MHz APB clock in autoload mode, so the period (3200 ticks = 40 us)
-// comes from hardware. The NMI handler sets GPIO9 high, waits (HIGH_TICKS minus its measured
-// overhead) on the timer's own
-// counter (independent of the CPU clock, which the SDK may switch between 80 and 160 MHz), sets
-// GPIO9 low and only then returns. The pin therefore never stays high outside the handler: if
-// the rest of the firmware hangs, the pulses stay correct; after a reset all pins are inputs.
+// comes from hardware. The NMI handler sets GPIO9 high, waits on the timer's own counter
+// (independent of the CPU clock, which the SDK may switch between 80 and 160 MHz), sets GPIO9
+// low and only then returns. The pin therefore never stays high outside the handler: if the
+// rest of the firmware hangs, the pulses stay correct; after a reset all pins are inputs.
 //
-// Cost: NMI entry (~2 us) + 3.1 us high phase per 40 us, about 13 % CPU at 80 MHz.
-// The statistics measure start -> after the low store, which matched the pin on a meter.
+// Cost: NMI entry (~2 us) + 3 us high phase per 40 us, about 13 % CPU at 80 MHz.
+// The statistics cover start -> after the low store, which is the high time on the pin.
 #include "supply.h"
 #include "board.h"
 #include "gpio.h"
@@ -30,12 +29,10 @@
 #define PERIOD_TICKS  (APB_HZ / SUPPLY_PWM_FREQ)                          // 3200
 #define HIGH_TICKS    (PERIOD_TICKS * SUPPLY_PWM_DUTY / SUPPLY_PWM_RANGE) // 250 = 3.125 us
 
-// Fixed overhead of the handler on top of the wait loop: slow peripheral-bus reads of FRC1_COUNT
-// (loop overshoot) and the GPIO stores. Measured 2026-12-12: with a 250-tick wait the pin was high
-// 296 ticks (self-measurement, constant over 29 s) and the meter read 0.30 V DC = 3.3 V * 296 / 3200.
-// With 46 subtracted: 242 ticks, meter 0.2527 V (= 245 ticks). With 38: 260 ticks. The loop runs in
-// steps of ~18 ticks (one peripheral-bus read), so 250 is not reachable; 242 (-3 %) is the cooler
-// of the two neighbours and is used.
+// Fixed overhead of the handler on top of the wait: the slow peripheral-bus reads of FRC1_COUNT
+// (loop overshoot) and the GPIO stores. The wait loop advances in steps of ~18 ticks (one bus
+// read), so 250 ticks are not reachable. With this value the pin is high for 242 ticks (3 %
+// below the target), the lower of the two reachable neighbours (242, 260).
 #define NMI_OVERHEAD_TICKS 46
 #define WAIT_TICKS    (HIGH_TICKS - NMI_OVERHEAD_TICKS)
 

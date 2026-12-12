@@ -28,7 +28,7 @@ BAUD      ?= 460800
 CC := $(TOOLCHAIN)gcc
 HOSTCC ?= cc
 HOST_PYTHON ?= python3
-# Fault-test builds for the OTA rollback (docs/ota-rollback.md), in their own build directory:
+# Fault-test builds for the OTA rollback (docs/firmware.md), in their own build directory:
 #   make ota FAULT=crash | hang | noconfirm      (never for normal use)
 FAULT ?=
 BUILD := build$(if $(FAULT),-fault-$(FAULT))
