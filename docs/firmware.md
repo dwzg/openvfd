@@ -20,6 +20,7 @@
 | `tz.c` | UTC to local time, EU daylight saving rule |
 | `i2c.c`, `rtc.c` | RX-8025T |
 | `ota.c`, `sha256.c` | authenticated over-the-air updates |
+| `rollback.c` | trial boot after an update, switch back on failure |
 
 ## Time
 
@@ -73,6 +74,7 @@ firmware's own statistics (agreeing within 1 %). The wait loop advances in steps
 | 0x00000 | Espressif bootloader v1.7 (from the SDK) |
 | 0x01000 | slot 1, up to 0x6A000 bytes |
 | 0x81000 | slot 2, up to 0x6A000 bytes |
+| 0xF8000 | OTA trial record |
 | 0xF9000, 0xFA000 | settings (A/B) |
 | 0xFB000 | RF calibration |
 | 0xFC000 | PHY init data |
@@ -91,8 +93,10 @@ The clock switches slots only after the MAC matches and a read-back of the writt
 reproduces the same hash; any failure leaves the running firmware untouched. Protocol details
 are in [ota.h](../firmware/src/ota.h).
 
-There is no automatic rollback yet: an image that verifies but does not boot needs serial
-flashing. A concept is in [ota-rollback.md](ota-rollback.md).
+A new firmware runs on trial: it confirms itself after 2 minutes with WiFi. One that crashes,
+hangs or never gets there is switched back to the previous slot after 3 starts, and while a
+trial runs further updates are refused. Details and test results:
+[ota-rollback.md](ota-rollback.md).
 
 ## Serial flashing
 

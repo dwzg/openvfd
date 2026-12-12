@@ -6,6 +6,7 @@
 
 #include "../src/http_util.h"
 #include "../src/policy.h"
+#include "../src/rollback.h"
 #include "../src/settings.h"
 #include "../src/rtc.h"
 #include "../src/sha256.h"
@@ -248,7 +249,36 @@ static void test_settings(void) {
     printf("settings: ok\n");
 }
 
+static void test_rollback(void) {
+    rollback_record r;
+    rollback_record_seal(&r, 1, 2);
+    CHECK(rollback_record_ok(&r), "sealed record ok");
+    CHECK(rollback_decide(&r, 1) == RB_STALE, "running prev slot: stale");
+    // Attempts: 0 -> COUNT, 1 -> COUNT, 2 -> COUNT, 3 -> ROLLBACK, 4 -> GIVE_UP
+    const rollback_action want[] = {RB_COUNT, RB_COUNT, RB_COUNT, RB_ROLLBACK, RB_GIVE_UP,
+                                    RB_GIVE_UP};
+    for (int i = 0; i < 6; i++) {
+        CHECK(rollback_attempts(r.attempts) == (uint32_t)i, "attempts %d", i);
+        CHECK(rollback_decide(&r, 2) == want[i], "decide after %d starts", i);
+        const uint32_t next = rollback_next_word(r.attempts);
+        CHECK((next & ~r.attempts) == 0, "only clears bits (no erase needed)");
+        r.attempts = next;
+    }
+    CHECK(rollback_record_ok(&r), "attempt word is outside the CRC");
+    rollback_record_seal(&r, 2, 1);
+    CHECK(rollback_decide(&r, 1) == RB_COUNT && rollback_decide(&r, 2) == RB_STALE, "2 -> 1");
+    r.trial_slot = 2;
+    CHECK(!rollback_record_ok(&r), "tampered slot fails CRC");
+    rollback_record_seal(&r, 1, 1);
+    CHECK(!rollback_record_ok(&r), "same slot twice is invalid");
+    memset(&r, 0xFF, sizeof(r));
+    CHECK(rollback_decide(&r, 1) == RB_NONE, "erased sector: no trial");
+    CHECK(rollback_attempts(0) == 32 && rollback_next_word(0) == 0, "exhausted word stays 0");
+    printf("rollback: ok\n");
+}
+
 int main(void) {
+    test_rollback();
     test_http();
     test_settings();
     test_policy();

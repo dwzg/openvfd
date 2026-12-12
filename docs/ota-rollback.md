@@ -1,6 +1,7 @@
-# Concept: rollback protection for OTA updates
+# Rollback protection for OTA updates
 
-Status: draft, not implemented. Points marked *(verify)* are assumptions to check first.
+Status: option A below is implemented (`firmware/src/rollback.c`) and tested on the clock on
+2026-12-12 (see the end of this document). Options B and C stay on paper.
 
 ## Problem
 
@@ -40,23 +41,25 @@ unlikely, because the SDK libraries and linker scripts do not change between upd
 While a trial is open, the clock refuses further OTA updates: the next update would overwrite
 the previous slot, the only known good image.
 
-The record lives in flash, not only in RTC memory, so that a power cut during the trial does
-not lose it. Flash wear is negligible: a handful of writes per update.
+The record lives in flash (sector 0xF8000), not only in RTC memory, so that a power cut during
+the trial does not lose it. The attempt counter is a 32-bit word in the record of which every
+start clears one more bit: flash bits go from 1 to 0 without an erase, so counting is a single
+power-safe word write. Should the switch back itself ever not happen, the next start finds
+one bit more than allowed, deletes the record and runs normally instead of looping.
 
 ## Where the check runs: three options
 
-### A. In our firmware, `user_pre_init()` (recommended to start with)
+### A. In our firmware, first thing in `user_init()` (implemented)
 
-`user_pre_init()` is the SDK's earliest hook into our code, before `user_init()`, the WiFi
-start and all of our modules. The trial logic is a small module that rarely changes, so a
-broken update almost never breaks the check itself.
+`user_init()` runs before the WiFi start and all of our modules; the check is its first call.
+(`user_pre_init()` would be earlier; whether the SDK can switch slots there is untested.)
+The trial logic is a small module that rarely changes, so a broken update almost never breaks
+the check itself.
 
 - **Covers:** crashes and hangs in our code, and the no-network case.
-- **Does not cover:** an image that never reaches `user_pre_init()`.
+- **Does not cover:** an image that never reaches `user_init()`.
 - **Effort:** small, about 150 lines. The bootloader stays; no serial flash needed.
-- *(verify)* Whether `system_upgrade_userbin_set()` / `system_upgrade_reboot()` work as early
-  as `user_pre_init()`. If not, find the format of the bootloader's slot selection in
-  0xFD000–0xFFFFF (compare the sectors before and after an OTA switch) and write it directly.
+- `system_upgrade_flag_set()` + `system_upgrade_reboot()` work from `user_init()` (tested).
 
 ### B. rBoot instead of the Espressif bootloader
 
@@ -83,13 +86,18 @@ Start with **A**. It covers the failures that actually happen in practice (our o
 network) without touching the bootloader, and it is small enough to test thoroughly. Move to
 **C** only if A ever fails in practice.
 
-## Test plan (before relying on it)
+## Tests
 
-Deliberately broken images, each sent with `make ota`; the clock must end up on the previous
-slot without serial access:
+Deliberately broken images are built with `make ota FAULT=crash|hang|noconfirm` (own build
+directory, give-up time shortened to 60 s). Results on the clock, 2026-12-12:
 
-1. Null-pointer write in `user_init()`: exception at every start.
-2. Endless loop with interrupts disabled after 5 s: hardware watchdog.
-3. WiFi start removed: runs, never healthy.
-4. Power cut in the middle of the trial: the record survives, and counting continues.
-5. A good update: confirmed after 2 minutes, record gone, OTA accepted again.
+| Image | What happens | Result |
+|---|---|---|
+| good update | trial start 1 of 3, WiFi, 2 min up | confirmed, record deleted, next OTA accepted |
+| `noconfirm` (runs, never healthy) | restart after 60 s, three times | back to the previous slot, stale record removed |
+| `crash` (null-pointer write in `user_init`) | exception 29 at every start | back after 3 starts |
+| `hang` (endless loop, interrupts off) | hardware watchdog reset | back after 3 starts |
+| OTA while a trial runs | | refused until confirmed |
+
+Not tested: a power cut during the trial. It counts as a start like any other reset, because
+the record and the counter are in flash.

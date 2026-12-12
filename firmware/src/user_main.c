@@ -21,6 +21,7 @@
 #include "ota.h"
 #include "policy.h"
 #include "pt6315.h"
+#include "rollback.h"
 #include "rtc.h"
 #include "settings.h"
 #include "supply.h"
@@ -196,9 +197,25 @@ static void ICACHE_FLASH_ATTR render(void) {
 
 // Every 50 ms. The tube decision follows the time evaluation, so a start at night never
 // switches the tube on, not even briefly.
+// After an OTA update: confirm once healthy, restart if it does not get there (rollback.h).
+static void ICACHE_FLASH_ATTR check_trial(void) {
+    if (!rollback_trial_active()) return;
+#ifndef TEST_FAULT_NOCONFIRM
+    if (net_has_ip() && uptime_ms >= ROLLBACK_HEALTHY_MS) {
+        rollback_confirm();
+        return;
+    }
+#endif
+    if (uptime_ms >= ROLLBACK_GIVE_UP_MS) {
+        os_printf("rollback: not healthy after %u s, restarting\n", uptime_ms / 1000);
+        system_restart();
+    }
+}
+
 static void ICACHE_FLASH_ATTR frame_tick(void *arg) {
     (void)arg;
     uptime_ms += FRAME_MS;
+    if (uptime_ms % 1000 == 0) check_trial();
     if (uptime_ms % 200 == 0) update_brightness();
     render();
     apply_policy();
@@ -285,6 +302,16 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
 
 void ICACHE_FLASH_ATTR user_init(void) {
     uart_div_modify(0, 80000000 / 115200);
+    rollback_boot_check();   // first: an update that keeps failing is undone before it runs
+#if defined(TEST_FAULT_CRASH)
+    os_printf("TEST FAULT: null pointer write\n");
+    *(volatile uint32_t *)0 = 1;
+#elif defined(TEST_FAULT_HANG)
+    os_printf("TEST FAULT: endless loop with interrupts off\n");
+    ets_intr_lock();
+    while (1) {
+    }
+#endif
     net_init();
     system_init_done_cb(system_ready);
 }

@@ -28,7 +28,11 @@ BAUD      ?= 460800
 CC := $(TOOLCHAIN)gcc
 HOSTCC ?= cc
 HOST_PYTHON ?= python3
-BUILD := build
+# Fault-test builds for the OTA rollback (docs/ota-rollback.md), in their own build directory:
+#   make ota FAULT=crash | hang | noconfirm      (never for normal use)
+FAULT ?=
+BUILD := build$(if $(FAULT),-fault-$(FAULT))
+FAULT_FLAGS := $(if $(FAULT),-DTEST_FAULT_$(shell echo $(FAULT) | tr a-z A-Z) -DROLLBACK_GIVE_UP_MS=60000u)
 SLOT_SIZE := 0x6A000
 
 SRCS := $(wildcard src/*.c)
@@ -37,7 +41,7 @@ OBJS := $(SRCS:src/%.c=$(BUILD)/%.o)
 CFLAGS := -Os -g -std=gnu11 -Wall -Wextra -Wpointer-arith -Wundef -Werror \
           -nostdlib -mlongcalls -mtext-section-literals -ffunction-sections -fdata-sections \
           -fno-inline-functions -fno-builtin-printf -DICACHE_FLASH \
-          -Isrc -I$(SDK)/include
+          -Isrc -I$(SDK)/include $(FAULT_FLAGS)
 
 LDFLAGS = -nostdlib -Wl,--no-check-sections -Wl,-static -u call_user_start1 -u user_pre_init \
           -L$(SDK)/lib -L$(SDK)/ld -Teagle.app.v6.new.1024.app$*.ld -Wl,-Map=$(BUILD)/user$*.map
@@ -108,7 +112,7 @@ test: | $(BUILD)
 	$(HOST_PYTHON) -I test/gen_rtc_vectors.py > $(BUILD)/rtc_vectors.h
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -DHOST_TEST -I$(BUILD) -o $(BUILD)/test_host \
 	    test/test_host.c src/tz.c src/sha256.c src/rtc.c src/policy.c \
-	    src/settings.c src/http_util.c
+	    src/settings.c src/http_util.c src/rollback.c
 	$(BUILD)/test_host
 
 clean:

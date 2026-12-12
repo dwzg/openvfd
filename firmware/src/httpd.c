@@ -14,7 +14,7 @@
 
 #define HTTP_PORT     80
 #define RX_MAX        1536   // request incl. body; the settings form is ~150 bytes
-#define TX_MAX        4096
+#define TX_MAX        6144   // the page is ~4.5 KB
 #define CHUNK         1400
 #define IDLE_TIMEOUT  10     // seconds
 
@@ -66,72 +66,150 @@ static void ICACHE_FLASH_ATTR simple(const char *status, const char *extra, cons
     tx_len += os_sprintf(tx + tx_len, "%s\n", msg);
 }
 
-static const char STYLE[] =
-    "<style>:root{color-scheme:light dark;--a:#5B7FA5;--b:#A0C4E2}"
-    "body{font:15px system-ui,sans-serif;max-width:34em;margin:2em auto;padding:0 1em}"
-    "h1{font-size:1.4em;border-bottom:2px solid var(--a);padding-bottom:.3em}"
-    "h2{font-size:1.1em;color:var(--a);margin-top:1.6em}"
-    "table{border-collapse:collapse;width:100%}td{padding:.25em 0}td:first-child{width:55%}"
-    "input,select{font:inherit;width:6em}input[type=checkbox]{width:auto}"
-    "button{font:inherit;background:var(--a);color:#fff;border:0;padding:.45em 1.4em;"
-    "border-radius:4px;margin-top:1em}small{opacity:.7}"
-    "@media(prefers-color-scheme:dark){h2{color:var(--b)}}</style>";
+// The stylesheet is the largest constant: keep it in flash (irom), not in scarce DRAM. Flash
+// allows only aligned 32-bit reads, so it is copied word by word.
+static const char STYLE[] ICACHE_RODATA_ATTR STORE_ATTR =
+    "<style>"
+    ":root{color-scheme:light dark;--a:#5B7FA5;--bg:#f3f5f7;--card:#fff;--line:#d9dfe6;"
+    "--mut:#5f6b78}"
+    "@media(prefers-color-scheme:dark){:root{--a:#A0C4E2;--bg:#14171b;--card:#1d2227;"
+    "--line:#2d343c;--mut:#97a3af}}"
+    "body{margin:0;background:var(--bg);font:15px/1.45 system-ui,sans-serif}"
+    "main{max-width:28em;margin:0 auto;padding:1.2em 1em 2em}"
+    "header{text-align:center;margin:.6em 0 1.4em}"
+    "h1{font-size:.8em;letter-spacing:.25em;text-transform:uppercase;color:var(--mut);margin:0}"
+    ".clock{font-size:3.4em;font-weight:250;line-height:1.1;color:var(--a);"
+    "font-variant-numeric:tabular-nums}"
+    ".date{color:var(--mut)}"
+    ".card{background:var(--card);border:1px solid var(--line);border-radius:12px;"
+    "padding:1em 1.2em;margin-bottom:1em}"
+    "h2{font-size:1em;margin:0 0 .7em}"
+    "dl{display:grid;grid-template-columns:auto 1fr;gap:.4em 1em;margin:0}"
+    "dt{color:var(--mut)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}"
+    "fieldset{border:0;padding:0;margin:0 0 1.1em}"
+    "legend{font-weight:600;color:var(--a);padding:0;margin-bottom:.3em}"
+    ".row{display:flex;align-items:center;gap:.5em;margin:.45em 0}.row label{flex:1}"
+    "select,input{font:inherit;padding:.3em .45em;border:1px solid var(--line);"
+    "border-radius:7px;background:var(--bg);color:inherit}"
+    "input[type=number]{width:4.5em;text-align:right}"
+    "input[type=checkbox]{width:1.25em;height:1.25em;accent-color:var(--a)}"
+    ".hint{font-size:.85em;color:var(--mut);margin:.1em 0 .5em}"
+    "button{width:100%;font:inherit;font-weight:600;background:#5B7FA5;color:#fff;border:0;"
+    "border-radius:8px;padding:.65em;cursor:pointer}button:hover{filter:brightness(1.1)}"
+    ".ok{background:#5B7FA5;color:#fff;border-radius:8px;padding:.55em 1em;"
+    "margin-bottom:1em;text-align:center}"
+    "footer{text-align:center;font-size:.8em;color:var(--mut)}footer a{color:inherit}"
+    "</style>";
+
+static char *ICACHE_FLASH_ATTR copy_flash_str(char *dst, const char *src) {
+    const uint32_t *w = (const uint32_t *)src;
+    for (;;) {
+        uint32_t v = *w++;
+        for (int i = 0; i < 4; i++, v >>= 8) {
+            if (!(v & 0xFF)) {
+                *dst = '\0';
+                return dst;
+            }
+            *dst++ = (char)(v & 0xFF);
+        }
+    }
+}
+
+static char *ICACHE_FLASH_ATTR hour_select(char *p, const char *name, uint8_t value) {
+    p += os_sprintf(p, "<select name=%s>", name);
+    for (uint32_t h = 0; h < 24; h++) {
+        p += os_sprintf(p, "<option value=%u%s>%02u:00", h, h == value ? " selected" : "", h);
+    }
+    return p + os_sprintf(p, "</select>");
+}
+
+static const char *ICACHE_FLASH_ATTR signal_word(int rssi) {
+    if (rssi > 0) return "";
+    return rssi >= -60 ? " (good)" : rssi >= -70 ? " (fair)" : " (weak)";
+}
+
+static void ICACHE_FLASH_ATTR format_uptime(char *out, uint32_t s) {
+    if (s >= 86400) {
+        os_sprintf(out, "%u d %u h", s / 86400, s / 3600 % 24);
+    } else if (s >= 3600) {
+        os_sprintf(out, "%u h %02u min", s / 3600, s / 60 % 60);
+    } else {
+        os_sprintf(out, "%u min", s / 60);
+    }
+}
 
 static void ICACHE_FLASH_ATTR page(bool saved) {
+    static const char *const WDAY[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     app_status st;
     app_get_status(&st);
-    char when[40] = "no valid time";
-    if (st.utc) {
-        local_time lt;
-        tz_eu_local(st.utc, TZ_STD_OFFSET_S, &lt);
-        os_sprintf(when, "%04d-%02d-%02d %02d:%02d:%02d %s", lt.year, lt.month, lt.day, lt.hour,
-                   lt.minute, lt.second, lt.dst ? "CEST" : "CET");
-    }
-    const char *tube = !st.tube_on ? (st.night ? "off (night)" : "off")
-                                   : (st.waking ? "on (key, night)" : "on");
     const settings_t *s = &settings;
+    const int rssi = wifi_station_get_rssi();
+    const unsigned slot = system_upgrade_userbin_check() == UPGRADE_FW_BIN1 ? 1 : 2;
 
     begin("200 OK", "");
     char *p = tx + tx_len;
+    p += os_sprintf(p, "<!doctype html><html lang=en><meta name=viewport "
+                       "content='width=device-width,initial-scale=1'><title>openVFD</title>");
+    p = copy_flash_str(p, STYLE);
+    p += os_sprintf(p, "<main><header><h1>openVFD</h1>");
+    if (st.utc) {
+        local_time lt;
+        tz_eu_local(st.utc, TZ_STD_OFFSET_S, &lt);
+        p += os_sprintf(p,
+                        "<div class=clock>%02d:%02d</div><div class=date>%s %04d-%02d-%02d · %s"
+                        " · from %s</div>",
+                        lt.hour, lt.minute, WDAY[lt.wday], lt.year, lt.month, lt.day,
+                        lt.dst ? "CEST" : "CET", st.source);
+    } else {
+        p += os_sprintf(p, "<div class=clock>--:--</div><div class=date>no valid time yet</div>");
+    }
+    p += os_sprintf(p, "</header>%s", saved ? "<div class=ok>Settings saved</div>" : "");
+
+    char uptime[24];
+    format_uptime(uptime, st.uptime_s);
+    const char *tube = !st.tube_on ? (st.night ? "off · night" : "off")
+                                   : (st.waking ? "on · Key1 at night" : "on");
     p += os_sprintf(p,
-                    "<!doctype html><html lang=en><meta name=viewport "
-                    "content='width=device-width,initial-scale=1'><title>openVFD</title>%s"
-                    "<h1>openVFD</h1>%s<h2>Status</h2><table>"
-                    "<tr><td>Time<td>%s <small>(%s)</small>"
-                    "<tr><td>Tube<td>%s"
-                    "<tr><td>Brightness<td>level %u, light sensor %u"
-                    "<tr><td>WiFi signal<td>%d dBm"
-                    "<tr><td>Firmware slot<td>%u"
-                    "<tr><td>Uptime<td>%u h %02u min"
-                    "<tr><td>Free memory<td>%u bytes</table>",
-                    STYLE, saved ? "<p><b>Saved.</b>" : "", when, st.source, tube, st.brightness,
-                    st.light, wifi_station_get_rssi(),
-                    system_upgrade_userbin_check() == UPGRADE_FW_BIN1 ? 1 : 2,
-                    st.uptime_s / 3600, st.uptime_s / 60 % 60, system_get_free_heap_size());
+                    "<section class=card><h2>Status</h2><dl>"
+                    "<dt>Tube<dd>%s"
+                    "<dt>Brightness<dd>level %u of 7 · sensor %u"
+                    "<dt>WiFi signal<dd>%d dBm%s"
+                    "<dt>Uptime<dd>%s"
+                    "<dt>Free memory<dd>%u bytes</dl></section>",
+                    tube, st.brightness, st.light, rssi, signal_word(rssi), uptime,
+                    system_get_free_heap_size());
+
+    p += os_sprintf(p, "<section class=card><h2>Settings</h2><form method=post action=/>"
+                       "<input type=hidden name=t value=%s>"
+                       "<fieldset><legend>Night</legend><div class=row><label>Tube off from</label>",
+                    token);
+    p = hour_select(p, "off", s->night_off_hour);
+    p += os_sprintf(p, "<span>to</span>");
+    p = hour_select(p, "on", s->night_on_hour);
     p += os_sprintf(p,
-                    "<h2>Settings</h2><form method=post action=/><input type=hidden name=t "
-                    "value=%s><table>"
-                    "<tr><td>Night from (hour)<td><input type=number name=off min=0 max=23 "
-                    "value=%u>"
-                    "<tr><td>Night until (hour)<td><input type=number name=on min=0 max=23 "
-                    "value=%u>"
-                    "<tr><td>Key1 at night shows the time for (s)<td><input type=number name=wake "
-                    "min=5 max=600 value=%u>"
-                    "<tr><td>Seconds hand<td><input type=checkbox name=sec value=1%s>",
-                    token, s->night_off_hour, s->night_on_hour, s->night_wake_s,
-                    s->show_seconds ? " checked" : "");
-    p += os_sprintf(p, "<tr><td>Brightness<td><select name=br><option value=8%s>auto</option>",
+                    "</div><p class=hint>The same hour twice switches night mode off.</p>"
+                    "<div class=row><label for=w>Key1 shows the time for</label><input id=w "
+                    "type=number name=wake min=5 max=600 value=%u><span>s</span></div>"
+                    "</fieldset><fieldset><legend>Display</legend>"
+                    "<div class=row><label for=c>Seconds hand</label><input id=c type=checkbox "
+                    "name=sec value=1%s></div>"
+                    "<div class=row><label for=b>Brightness</label><select id=b name=br>"
+                    "<option value=8%s>automatic",
+                    s->night_wake_s, s->show_seconds ? " checked" : "",
                     s->brightness_fixed == BRIGHTNESS_AUTO ? " selected" : "");
     for (uint32_t i = 0; i <= 7; i++) {
-        p += os_sprintf(p, "<option value=%u%s>%u</option>", i,
+        p += os_sprintf(p, "<option value=%u%s>level %u", i,
                         s->brightness_fixed == i ? " selected" : "", i);
     }
     p += os_sprintf(p,
-                    "</select><tr><td>Auto: sensor counts per level <small>(stock 50; lower ="
-                    " brighter)</small><td><input type=number name=step min=10 max=200 value=%u>"
-                    "</table><p><small>Same hour in both fields: no night.</small>"
-                    "<button>Save</button></form>",
-                    s->brightness_step);
+                    "</select></div><div class=row><label for=k>Sensor counts per level</label>"
+                    "<input id=k type=number name=step min=10 max=200 value=%u></div>"
+                    "<p class=hint>Automatic: level = light sensor ÷ this value, at most 7. "
+                    "Lower is brighter; the original firmware used 50.</p></fieldset>"
+                    "<button>Save</button></form></section>"
+                    "<footer>firmware slot %u · <a href=https://github.com/dwzg/openvfd>source"
+                    "</a></footer></main>",
+                    s->brightness_step, slot);
     tx_len = (uint32_t)(p - tx);
 }
 

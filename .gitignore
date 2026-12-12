@@ -4,6 +4,7 @@
 /re/
 /sdk/
 build/
+build-*/
 firmware/src/secrets.h
 firmware/src/ota_key.h
 __pycache__/

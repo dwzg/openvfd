@@ -8,7 +8,7 @@ RX-8025T RTC), replacing the vendor firmware.
 - Night mode (tube off, a key press shows the time), brightness from the light sensor
 - Configuration page at `http://openvfd/`
 - WPA2-only WiFi; credentials are compiled in and never stored in flash
-- Signed over-the-air updates (HMAC-SHA256, two flash slots)
+- Signed over-the-air updates (HMAC-SHA256, two flash slots) with automatic rollback
 - ESP8266 NONOS SDK with a plain Makefile: no Arduino, register-level drivers
 
 ## Build
@@ -46,7 +46,7 @@ signed with it.
 
 - [Hardware reference](docs/hardware.md): components, GPIO map, segment map, tube supply
 - [Firmware notes](docs/firmware.md): design, flash layout, OTA, serial flashing, stock firmware
-- [OTA rollback concept](docs/ota-rollback.md) (draft)
+- [OTA rollback](docs/ota-rollback.md): design and tests
 
 ## License
 
