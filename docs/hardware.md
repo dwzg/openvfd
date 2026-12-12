@@ -126,6 +126,15 @@ Seconds hand is optional (setting at `0x3ffe85c8`, default on).
 The RX-8025T held 2020-06-04 ~21:00 (weekday bit consistent) on 2026-12-12: it runs from the
 CR1220, but the stock firmware never wrote NTP time back to it.
 
+Own firmware (`firmware/src/rtc.c`, bit-banged I²C): the RTC holds **UTC**. It is read at boot
+and shown until SNTP answers; SNTP time is written at the first sync and every 6 h after,
+at the SNTP second edge. Measured 2026-12-12:
+
+- First read: 2020-06-04 23:16:06 UTC (rejected: before 2026), then set.
+- A write restarts the RTC's sub-second divider: the next second followed 1046 / 1047 ms after
+  the write (50 ms poll granularity), so the RTC is in phase with SNTP within ~50 ms.
+- Power cut ~10 s: time shown immediately from the RTC, 0 s off when SNTP answered 6 s later.
+
 ## Tube supply PWM (own firmware, `firmware/src/supply.c`)
 
 Measured 2026-12-12 on ESP-12H bottom row pad 3 (antenna up, counted from the left) against

@@ -2,9 +2,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
+#include "../src/rtc.h"
 #include "../src/sha256.h"
 #include "../src/tz.h"
+#include "rtc_vectors.h"
 #include "sha_vectors.h"
 #include "tz_vectors.h"
 
@@ -89,7 +92,41 @@ static void test_sha256(void) {
     printf("sha256: %zu digests, %zu hmacs\n", n, m);
 }
 
+static void test_rtc(void) {
+    const size_t n = sizeof(RTC_VEC) / sizeof(RTC_VEC[0]);
+    for (size_t i = 0; i < n; i++) {
+        uint8_t r[7];
+        rtc_encode(RTC_VEC[i].utc, r);
+        CHECK(memcmp(r, RTC_VEC[i].r, 7) == 0, "rtc_encode %u", RTC_VEC[i].utc);
+        uint32_t back = 0;
+        CHECK(rtc_decode(RTC_VEC[i].r, &back) && back == RTC_VEC[i].utc, "rtc_decode %u -> %u",
+              RTC_VEC[i].utc, back);
+    }
+    // Invalid register images must be rejected: non-BCD, out of range, impossible dates.
+    static const uint8_t bad[][7] = {
+        {0x60, 0x00, 0x00, 1, 0x01, 0x01, 0x26},   // second 60
+        {0x00, 0x5A, 0x00, 1, 0x01, 0x01, 0x26},   // non-BCD minute
+        {0x00, 0x00, 0x24, 1, 0x01, 0x01, 0x26},   // hour 24
+        {0x00, 0x00, 0x00, 1, 0x00, 0x01, 0x26},   // day 0
+        {0x00, 0x00, 0x00, 1, 0x01, 0x13, 0x26},   // month 13
+        {0x00, 0x00, 0x00, 1, 0x01, 0x00, 0x26},   // month 0
+        {0x00, 0x00, 0x00, 1, 0x30, 0x02, 0x24},   // Feb 30
+        {0x00, 0x00, 0x00, 1, 0x29, 0x02, 0x26},   // Feb 29 in a non-leap year
+        {0x00, 0x00, 0x00, 1, 0x31, 0x04, 0x26},   // Apr 31
+        {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        uint32_t t;
+        CHECK(!rtc_decode(bad[i], &t), "rtc_decode accepted bad image %zu", i);
+    }
+    uint32_t t;
+    static const uint8_t leap[7] = {0x00, 0x00, 0x00, 1, 0x29, 0x02, 0x24};
+    CHECK(rtc_decode(leap, &t), "rtc_decode rejected 2024-02-29");
+    printf("rtc: %zu vectors, %zu invalid images\n", n, sizeof(bad) / sizeof(bad[0]));
+}
+
 int main(void) {
+    test_rtc();
     test_sha256();
     test_tz();
     test_civil_roundtrip();
