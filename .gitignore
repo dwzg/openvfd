@@ -1,0 +1,7 @@
+.venv/
+.pio/
+/backup/
+*.bin
+/re/
+/sdk/
+build/
