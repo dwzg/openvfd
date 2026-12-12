@@ -33,9 +33,10 @@
 // Fixed overhead of the handler on top of the wait loop: slow peripheral-bus reads of FRC1_COUNT
 // (loop overshoot) and the GPIO stores. Measured 2026-12-12: with a 250-tick wait the pin was high
 // 296 ticks (self-measurement, constant over 29 s) and the meter read 0.30 V DC = 3.3 V * 296 / 3200.
-// With 46 subtracted: 242 ticks, meter 0.2527 V (= 245 ticks). The loop runs in steps of several
-// ticks, so the overhead depends on where the threshold falls; 38 is the next adjustment.
-#define NMI_OVERHEAD_TICKS 38
+// With 46 subtracted: 242 ticks, meter 0.2527 V (= 245 ticks). With 38: 260 ticks. The loop runs in
+// steps of ~18 ticks (one peripheral-bus read), so 250 is not reachable; 242 (-3 %) is the cooler
+// of the two neighbours and is used.
+#define NMI_OVERHEAD_TICKS 46
 #define WAIT_TICKS    (HIGH_TICKS - NMI_OVERHEAD_TICKS)
 
 _Static_assert(HIGH_TICKS > 0 && HIGH_TICKS < PERIOD_TICKS / 4, "implausible PWM duty");

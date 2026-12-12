@@ -5,3 +5,6 @@
 /re/
 /sdk/
 build/
+firmware/src/secrets.h
+firmware/src/ota_key.h
+__pycache__/

@@ -135,11 +135,33 @@ header pin 2, with GPIO10 low:
 |---|---|---|---|
 | 250 ticks, no compensation | 296 ticks (3.70 µs) | 25.00 kHz | 0.30 V |
 | 204 ticks (overhead 46) | 242 ticks (3.03 µs) | 25.00 kHz | 0.2527 V |
+| 212 ticks (overhead 38) | 260 ticks (3.25 µs) | — | — |
 
 Target: 250 ticks = 3.125 µs = 0.258 V. The self-measurement agrees with the meter within ~1 %.
+The wait loop has ~18-tick steps; the firmware uses 242 ticks (−3 %, cooler side).
+
+First light with the own firmware on 2026-12-12: tube supply on/off in stock order works, the
+display fades out on switch-off (GPIO10 first, PWM 500 ms later).
 
 Why GPIO9 is most likely the filament: 5 V at 20/255 gives 1.4 V RMS, a typical small-VFD
 filament voltage, while a boost converter at 7.8 % duty would only reach ~5.4 V; and the stock
 wake sequence (PWM, 500 ms, then GPIO10) is the usual "heat filament, then high voltage" order.
 Not measured. A pin stuck high would put 5 V DC on the filament, hence the one-NMI design that
 always ends the pulse inside the handler.
+
+## Own firmware: flash layout and updates
+
+| Address | Content |
+|---|---|
+| 0x00000 | Espressif bootloader v1.7 (SDK `bin/boot_v1.7.bin`) |
+| 0x01000 | slot 1, 0x6A000 bytes (`build/user1.bin`, esptool V2 image) |
+| 0x81000 | slot 2, 0x6A000 bytes (`build/user2.bin`, same code linked for this slot) |
+| 0xFB000 | RF calibration |
+| 0xFC000 | PHY init data (`esp_init_data_default_v08.bin`) |
+| 0xFD000–0xFFFFF | SDK system parameters, including the bootloader's slot selection |
+
+`make ota` updates over WiFi (TCP 8266, HMAC-SHA256 with a per-session nonce, see
+`firmware/src/ota.h`). Tested 2026-12-12: slot 1 → 2 → 1 in ~6 s each, a wrong key is rejected
+with the running firmware unchanged. `make flash` (serial) writes bootloader and slot 1 and
+blanks the system parameters, so the bootloader starts slot 1 again. No automatic rollback:
+an image that fails to boot needs the serial path.

@@ -1,0 +1,102 @@
+// Host-side tests for the pure-logic modules. Built and run by `make test` with the host compiler.
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "../src/sha256.h"
+#include "../src/tz.h"
+#include "sha_vectors.h"
+#include "tz_vectors.h"
+
+static int failures;
+
+#define CHECK(cond, ...)                         \
+    do {                                         \
+        if (!(cond)) {                           \
+            if (failures++ < 20) {               \
+                printf("FAIL: " __VA_ARGS__);    \
+                printf("\n");                    \
+            }                                    \
+        }                                        \
+    } while (0)
+
+static void test_tz(void) {
+    const size_t n = sizeof(VEC) / sizeof(VEC[0]);
+    for (size_t i = 0; i < n; i++) {
+        local_time lt;
+        tz_eu_local(VEC[i].utc, 3600, &lt);
+        CHECK(lt.year == VEC[i].y && lt.month == VEC[i].mo && lt.day == VEC[i].d &&
+                  lt.hour == VEC[i].h && lt.minute == VEC[i].mi && lt.second == VEC[i].s &&
+                  lt.wday == VEC[i].wd && lt.dst == VEC[i].dst,
+              "utc %u: got %04d-%02d-%02d %02d:%02d:%02d wd%d dst%d, want %04d-%02d-%02d "
+              "%02d:%02d:%02d wd%d dst%d",
+              VEC[i].utc, lt.year, lt.month, lt.day, lt.hour, lt.minute, lt.second, lt.wday,
+              lt.dst, VEC[i].y, VEC[i].mo, VEC[i].d, VEC[i].h, VEC[i].mi, VEC[i].s, VEC[i].wd,
+              VEC[i].dst);
+    }
+    printf("tz: %zu vectors\n", n);
+}
+
+static void test_civil_roundtrip(void) {
+    for (int32_t days = -1000; days < 60000; days++) {
+        int y, m, d;
+        tz_civil_from_days(days, &y, &m, &d);
+        CHECK(tz_days_from_civil(y, m, d) == days, "civil roundtrip failed at day %d", days);
+    }
+}
+
+static uint8_t pattern(size_t i) { return (uint8_t)((i * 131 + 7) & 0xFF); }
+
+// Feed the message in pseudo-random chunk sizes to exercise the block buffering.
+static void feed(void (*upd)(void *, const void *, size_t), void *ctx, size_t n) {
+    static uint8_t buf[100003];
+    for (size_t i = 0; i < n; i++) buf[i] = pattern(i);
+    uint32_t seed = (uint32_t)n * 2654435761u + 1;
+    size_t off = 0;
+    while (off < n) {
+        seed = seed * 1103515245u + 12345u;
+        size_t chunk = 1 + (seed >> 16) % 130;
+        if (chunk > n - off) chunk = n - off;
+        upd(ctx, buf + off, chunk);
+        off += chunk;
+    }
+}
+static void sha_upd(void *c, const void *d, size_t n) { sha256_update(c, d, n); }
+static void hmac_upd(void *c, const void *d, size_t n) { hmac_sha256_update(c, d, n); }
+
+static void test_sha256(void) {
+    const size_t n = sizeof(SHA_LENGTHS) / sizeof(SHA_LENGTHS[0]);
+    for (size_t i = 0; i < n; i++) {
+        sha256_ctx c;
+        uint8_t out[32];
+        sha256_init(&c);
+        feed(sha_upd, &c, SHA_LENGTHS[i]);
+        sha256_final(&c, out);
+        CHECK(ct_equal(out, SHA_DIGESTS[i], 32), "sha256 length %u", SHA_LENGTHS[i]);
+    }
+    const size_t m = sizeof(HMAC_VEC) / sizeof(HMAC_VEC[0]);
+    for (size_t i = 0; i < m; i++) {
+        hmac_sha256_ctx h;
+        uint8_t out[32];
+        hmac_sha256_init(&h, HMAC_VEC[i].key, HMAC_VEC[i].key_len);
+        feed(hmac_upd, &h, HMAC_VEC[i].msg_len);
+        hmac_sha256_final(&h, out);
+        CHECK(ct_equal(out, HMAC_VEC[i].mac, 32), "hmac key %u msg %u", HMAC_VEC[i].key_len,
+              HMAC_VEC[i].msg_len);
+    }
+    uint8_t a[4] = {1, 2, 3, 4}, b[4] = {1, 2, 3, 5};
+    CHECK(ct_equal(a, a, 4) && !ct_equal(a, b, 4), "ct_equal");
+    printf("sha256: %zu digests, %zu hmacs\n", n, m);
+}
+
+int main(void) {
+    test_sha256();
+    test_tz();
+    test_civil_roundtrip();
+    if (failures) {
+        printf("%d failure(s)\n", failures);
+        return EXIT_FAILURE;
+    }
+    printf("all host tests passed\n");
+    return EXIT_SUCCESS;
+}

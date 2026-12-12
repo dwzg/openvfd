@@ -1,9 +1,9 @@
 // openVFD firmware, NONOS SDK.
 //
-// Current stage: first light. Boot switches the tube supply on in the stock order (PWM on GPIO9,
-// 500 ms, GPIO10 high) and shows a running clock from uptime, starting at 10:08:30 (no RTC or
-// network time yet). Key1 switches the tube supply off and on. Every 10 s the PWM statistics
-// are reported on UART0 (115200).
+// Current stage: network time. The tube supply comes on in the stock order; WiFi (WPA2 only)
+// and SNTP provide UTC, tz.c converts to Europe/Berlin. Until the first SNTP answer the face
+// shows only the numerals with the dot blinking. Key1 switches the tube supply off and on.
+// Status on UART0 (115200) once a minute. Updates over WiFi: see ota.h and tools/ota.py.
 #include "ets_sys.h"
 #include "osapi.h"
 #include "user_interface.h"
@@ -11,12 +11,18 @@
 #include "board.h"
 #include "face.h"
 #include "gpio.h"
+#include "net.h"
+#include "ota.h"
 #include "pt6315.h"
 #include "supply.h"
+#include "tz.h"
 
-// 1 MB flash, no OTA. App: 0x00000 (IRAM/DRAM image) + 0x10000 (irom0 code).
-// The SDK requires RF_CAL, PHY_DATA and SYSTEM_PARAMETER to be registered in user_pre_init().
+// 1 MB flash, two OTA slots (512 KB + 512 KB map), Espressif bootloader v1.7 at 0x0.
+// The bootloader, slot addresses and the system sectors are fixed by the SDK for this map.
 static const partition_item_t partitions[] = {
+    {SYSTEM_PARTITION_BOOTLOADER, 0x00000, 0x1000},
+    {SYSTEM_PARTITION_OTA_1, 0x01000, 0x6A000},
+    {SYSTEM_PARTITION_OTA_2, 0x81000, 0x6A000},
     {SYSTEM_PARTITION_RF_CAL, 0xFB000, 0x1000},
     {SYSTEM_PARTITION_PHY_DATA, 0xFC000, 0x1000},
     {SYSTEM_PARTITION_SYSTEM_PARAMETER, 0xFD000, 0x3000},
@@ -37,32 +43,53 @@ void ICACHE_FLASH_ATTR user_pre_init(void) {
     }
 }
 
-static os_timer_t tick_timer, key_timer;
+#define TZ_STD_OFFSET_S 3600   // Europe/Berlin: CET = UTC+1, CEST = UTC+2
+
+static os_timer_t frame_timer, key_timer;
 static face_frame frame;
-static uint32_t seconds = 10 * 3600 + 8 * 60 + 30;   // demo start time
 static bool tube_on;
 static uint32_t last_pulses;
+static uint32_t shown_utc;
+static bool synced;
 
-static void ICACHE_FLASH_ATTR draw(void) {
-    face_clock(frame, seconds / 3600 % 24, seconds / 60 % 60, seconds % 60, true);
-    face_dot(frame, true);
-    pt6315_write(frame);
-}
-
-static void ICACHE_FLASH_ATTR report(void) {
+static void ICACHE_FLASH_ATTR report(const local_time *lt) {
     supply_stats st;
     supply_get_stats(&st, true);
-    os_printf("tube %s, pulses=%u (+%u), high=%u..%u ticks, ldr=%u, heap=%u\n",
-              tube_on ? "on" : "off", st.pulses, st.pulses - last_pulses, st.high_min,
-              st.high_max, system_adc_read(), system_get_free_heap_size());
+    os_printf("%04d-%02d-%02d %02d:%02d:%02d %s | wifi %s | tube %s, pwm high %u..%u ticks, "
+              "+%u pulses | ldr %u | heap %u\n",
+              lt->year, lt->month, lt->day, lt->hour, lt->minute, lt->second,
+              lt->dst ? "CEST" : "CET", net_has_ip() ? "up" : "down", tube_on ? "on" : "off",
+              st.high_min, st.high_max, st.pulses - last_pulses, system_adc_read(),
+              system_get_free_heap_size());
     last_pulses = st.pulses;
 }
 
-static void ICACHE_FLASH_ATTR tick(void *arg) {
+// Every 50 ms: redraw when the second changes, so the hands follow the SNTP clock closely.
+static void ICACHE_FLASH_ATTR frame_tick(void *arg) {
     (void)arg;
-    seconds++;
-    draw();
-    if (seconds % 10 == 0) report();
+    const uint32_t utc = net_utc();
+    if (utc == 0) {   // no time yet: numerals, dot blinking at 1 Hz
+        face_clear(frame);
+        face_numerals(frame);
+        face_dot(frame, (system_get_time() / 500000) & 1);
+        pt6315_write(frame);
+        return;
+    }
+    if (utc == shown_utc) return;
+    shown_utc = utc;
+
+    local_time lt;
+    tz_eu_local(utc, TZ_STD_OFFSET_S, &lt);
+    face_clock(frame, lt.hour, lt.minute, lt.second, true);
+    pt6315_write(frame);
+
+    if (!synced) {
+        synced = true;
+        os_printf("time synced: ");
+        report(&lt);
+    } else if (lt.second == 0) {
+        report(&lt);
+    }
 }
 
 static void ICACHE_FLASH_ATTR set_tube(bool on) {
@@ -83,8 +110,6 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
     os_printf("\nopenVFD NONOS, SDK %s, chip %08x, reset reason %u, cpu %u MHz\n",
               system_get_sdk_version(), system_get_chip_id(), system_get_rst_info()->reason,
               system_get_cpu_freq());
-    os_printf("PWM: period %u ticks, target high %u ticks\n", supply_period_ticks(),
-              supply_high_ticks());
 
     gpio_input(PIN_KEY1, true);
     gpio_input(PIN_KEY2, true);
@@ -92,20 +117,20 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
     gpio_output(PIN_SUPPLY_PWM, false);
     gpio_output(PIN_VFD_EN, true);        // stock order: GPIO15 high, then PT6315 init
     pt6315_init(7);
-    draw();
 
-    os_timer_disarm(&tick_timer);
-    os_timer_setfn(&tick_timer, tick, NULL);
-    os_timer_arm(&tick_timer, 1000, 1);
+    os_timer_disarm(&frame_timer);
+    os_timer_setfn(&frame_timer, frame_tick, NULL);
+    os_timer_arm(&frame_timer, 50, 1);
     os_timer_disarm(&key_timer);
     os_timer_setfn(&key_timer, poll_keys, NULL);
     os_timer_arm(&key_timer, 10, 1);
 
     set_tube(true);
+    ota_init();
 }
 
 void ICACHE_FLASH_ATTR user_init(void) {
     uart_div_modify(0, 80000000 / 115200);
-    wifi_set_opmode_current(NULL_MODE);   // radio off until WiFi is implemented
+    net_init();
     system_init_done_cb(system_ready);
 }
