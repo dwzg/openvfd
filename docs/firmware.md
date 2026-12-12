@@ -10,7 +10,9 @@
 | File | Purpose |
 |---|---|
 | `user_main.c` | startup, partition table, display loop, buttons |
-| `config.h` | user settings: night hours, brightness curve |
+| `config.h` | compile-time configuration and setting defaults |
+| `settings.c` | runtime settings in flash (two sectors, A/B with CRC) |
+| `httpd.c`, `http_util.c` | configuration page |
 | `policy.c` | night window, brightness hysteresis, tube on/off decision |
 | `supply.c` | tube supply PWM and on/off sequence |
 | `pt6315.c`, `face.c` | VFD driver, clock face rendering (segment map) |
@@ -26,16 +28,29 @@ the first sync and every 6 hours, exactly at the second boundary. Local time (Eu
 CET/CEST) is computed in `tz.c`. Without a valid time the face shows only the numerals and a
 blinking dot.
 
+## Configuration page
+
+`http://openvfd/` shows the status (time and source, tube, brightness, WiFi signal, firmware
+slot, uptime) and the settings: night hours, wake duration, brightness (automatic or fixed),
+sensor curve, seconds hand. Saved settings live in flash at 0xF9000/0xFA000, written
+alternately with a sequence number and CRC-32, so a power cut while saving keeps the previous
+values. Defaults come from `config.h`.
+
+There is no login: on a home network the worst a stranger could do there is change the night
+hours. The security boundary is the signed OTA update. A per-boot token in the form stops
+other websites from submitting it through the browser (CSRF); after a restart of the clock,
+reload the page before saving.
+
 ## Display and buttons
 
-| Control | Day | Night (default 00:00–06:00, `config.h`) |
+| Control | Day | Night (default 00:00–06:00) |
 |---|---|---|
 | — | tube on | tube off |
 | Key1 | tube off / on | show the time for 30 s (press again to end early) |
 | Key2 | seconds hand off / on | same |
 
-A Key1 toggle by day lasts until the next night start or end. The seconds-hand setting is kept
-in the RTC's battery-backed RAM byte. Brightness follows the light sensor (averaged over about
+A Key1 toggle by day lasts until the next night start or end. The seconds-hand setting is
+saved like the other settings. Brightness follows the light sensor (averaged over about
 1.6 s, stock curve `adc / 50`, with hysteresis so it does not flicker between two levels).
 
 ## Tube supply
@@ -58,6 +73,7 @@ firmware's own statistics (agreeing within 1 %). The wait loop advances in steps
 | 0x00000 | Espressif bootloader v1.7 (from the SDK) |
 | 0x01000 | slot 1, up to 0x6A000 bytes |
 | 0x81000 | slot 2, up to 0x6A000 bytes |
+| 0xF9000, 0xFA000 | settings (A/B) |
 | 0xFB000 | RF calibration |
 | 0xFC000 | PHY init data |
 | 0xFD000–0xFFFFF | SDK system parameters, including the bootloader's slot selection |
@@ -75,7 +91,8 @@ The clock switches slots only after the MAC matches and a read-back of the writt
 reproduces the same hash; any failure leaves the running firmware untouched. Protocol details
 are in [ota.h](../firmware/src/ota.h).
 
-There is no automatic rollback: an image that verifies but does not boot needs serial flashing.
+There is no automatic rollback yet: an image that verifies but does not boot needs serial
+flashing. A concept is in [ota-rollback.md](ota-rollback.md).
 
 ## Serial flashing
 

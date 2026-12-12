@@ -24,7 +24,4 @@ typedef enum { RTC_OK, RTC_NO_ANSWER, RTC_INVALID } rtc_status;
 void rtc_init(void);
 rtc_status rtc_read(uint32_t *utc);   // RTC_INVALID: VLF set or registers out of range
 bool rtc_write(uint32_t utc);         // also clears VLF
-// Register 0x07: one byte of battery-backed RAM.
-bool rtc_ram_read(uint8_t *value);
-bool rtc_ram_write(uint8_t value);
 #endif

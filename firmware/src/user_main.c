@@ -3,22 +3,26 @@
 // Time: SNTP over WiFi (WPA2 only); until it answers, the RX-8025T RTC, which holds UTC and is
 // set from SNTP (rtc.h). tz.c converts to Europe/Berlin. Without any valid time the face shows
 // the numerals with the dot blinking.
-// Display: brightness follows the light sensor; the tube supply is off at night (config.h).
+// Display: brightness follows the light sensor; the tube supply is off at night.
 // Key1: tube on/off by day, show the time for a while at night. Key2: seconds hand on/off.
+// Settings: configuration page (httpd.h), kept in flash (settings.h); defaults in config.h.
 // Status on UART0 (115200) once a minute. Updates over WiFi: see ota.h and tools/ota.py.
 #include "ets_sys.h"
 #include "osapi.h"
 #include "user_interface.h"
 
+#include "app.h"
 #include "board.h"
 #include "config.h"
 #include "face.h"
 #include "gpio.h"
+#include "httpd.h"
 #include "net.h"
 #include "ota.h"
 #include "policy.h"
 #include "pt6315.h"
 #include "rtc.h"
+#include "settings.h"
 #include "supply.h"
 #include "tz.h"
 
@@ -48,11 +52,7 @@ void ICACHE_FLASH_ATTR user_pre_init(void) {
     }
 }
 
-#define TZ_STD_OFFSET_S 3600   // Europe/Berlin: CET = UTC+1, CEST = UTC+2
-
 #define FRAME_MS        50
-#define SETTINGS_MAGIC  0xA0    // RTC RAM: upper nibble marks our settings byte
-#define SETTING_NO_SECONDS 0x01
 
 static os_timer_t frame_timer, key_timer;
 static face_frame frame;
@@ -61,7 +61,6 @@ static uint32_t last_pulses;
 static uint32_t shown_utc;
 static uint32_t uptime_ms;              // advanced by the frame timer
 static tube_policy policy;
-static bool show_seconds = true;
 static uint8_t brightness = 7;
 static uint32_t adc_avg16;              // light sensor, exponential average, x16
 static bool redraw;
@@ -103,8 +102,10 @@ static void ICACHE_FLASH_ATTR update_brightness(void) {
     const uint32_t adc = system_adc_read();
     if (adc_avg16 == 0) adc_avg16 = adc * 16 + 1;
     adc_avg16 = adc_avg16 + adc * 2 - adc_avg16 / 8;   // avg += (adc*16 - avg) / 8
-    const uint8_t level = brightness_level(brightness, adc_avg16 / 16, BRIGHTNESS_STEP,
-                                           BRIGHTNESS_HYST);
+    const uint8_t level = settings.brightness_fixed != BRIGHTNESS_AUTO
+                              ? settings.brightness_fixed
+                              : brightness_level(brightness, adc_avg16 / 16,
+                                                 settings.brightness_step, BRIGHTNESS_HYST);
     if (level != brightness) {
         brightness = level;
         pt6315_display(true, brightness);
@@ -176,10 +177,10 @@ static void ICACHE_FLASH_ATTR render(void) {
 
     local_time lt;
     tz_eu_local(utc, TZ_STD_OFFSET_S, &lt);
-    face_clock(frame, lt.hour, lt.minute, lt.second, show_seconds);
+    face_clock(frame, lt.hour, lt.minute, lt.second, settings.show_seconds);
     pt6315_write(frame);
 
-    const bool night = night_window(lt.hour, NIGHT_OFF_HOUR, NIGHT_ON_HOUR);
+    const bool night = night_window(lt.hour, settings.night_off_hour, settings.night_on_hour);
     if (night != policy.night) {
         os_printf("night %s\n", night ? "starts: tube off" : "ends: tube on");
         tube_policy_update(&policy, night, uptime_ms);
@@ -204,17 +205,33 @@ static void ICACHE_FLASH_ATTR frame_tick(void *arg) {
 }
 
 static void ICACHE_FLASH_ATTR on_key1(void) {
-    tube_policy_key(&policy, uptime_ms, NIGHT_WAKE_S * 1000u);
+    tube_policy_key(&policy, uptime_ms, settings.night_wake_s * 1000u);
     if (policy.night) os_printf("key1: %s\n", policy.waking ? "show time" : "back to night");
     apply_policy();
 }
 
 static void ICACHE_FLASH_ATTR on_key2(void) {
-    show_seconds = !show_seconds;
-    const bool ok = rtc_ram_write(SETTINGS_MAGIC | (show_seconds ? 0 : SETTING_NO_SECONDS));
-    os_printf("key2: seconds hand %s%s\n", show_seconds ? "on" : "off",
-              ok ? "" : " (not saved: rtc not answering)");
+    settings.show_seconds = !settings.show_seconds;
+    const bool ok = settings_save();
+    os_printf("key2: seconds hand %s%s\n", settings.show_seconds ? "on" : "off",
+              ok ? "" : " (not saved: flash write failed)");
     redraw = true;
+}
+
+void ICACHE_FLASH_ATTR app_get_status(app_status *st) {
+    st->utc = shown_src == SRC_NONE ? 0 : shown_utc;
+    st->source = SRC_NAME[shown_src];
+    st->tube_on = tube_on;
+    st->night = policy.night;
+    st->waking = policy.waking;
+    st->brightness = brightness;
+    st->light = adc_avg16 / 16;
+    st->uptime_s = uptime_ms / 1000;
+}
+
+void ICACHE_FLASH_ATTR app_settings_changed(void) {
+    redraw = true;          // seconds hand, night window: next frame
+    update_brightness();    // fixed level or new step: now
 }
 
 // Every 10 ms. A press counts after 4 samples pressed following 4 released (debounce).
@@ -248,12 +265,11 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
     } else {
         os_printf("rtc: %s\n", rs == RTC_INVALID ? "time invalid (VLF or bad registers)" : "no answer");
     }
-    uint8_t settings;
-    if (rtc_ram_read(&settings) && (settings & 0xF0) == SETTINGS_MAGIC) {
-        show_seconds = !(settings & SETTING_NO_SECONDS);
-    }
-    os_printf("settings: seconds hand %s; night %02d:00-%02d:00\n", show_seconds ? "on" : "off",
-              NIGHT_OFF_HOUR, NIGHT_ON_HOUR);
+    settings_load();
+    os_printf("settings: night %02u-%02u, wake %u s, brightness %s, step %u, seconds hand %s\n",
+              settings.night_off_hour, settings.night_on_hour, settings.night_wake_s,
+              settings.brightness_fixed == BRIGHTNESS_AUTO ? "auto" : "fixed",
+              settings.brightness_step, settings.show_seconds ? "on" : "off");
 
     update_brightness();   // first light reading before the first frame
     os_timer_disarm(&frame_timer);
@@ -264,6 +280,7 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
     os_timer_arm(&key_timer, 10, 1);
 
     ota_init();   // the tube comes on with the first frame tick, unless it is night
+    httpd_init();
 }
 
 void ICACHE_FLASH_ATTR user_init(void) {

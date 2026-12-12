@@ -1,0 +1,101 @@
+#include "settings.h"
+#include "config.h"
+
+#include <stddef.h>
+
+#ifdef HOST_TEST
+#include <string.h>
+#define ICACHE_FLASH_ATTR
+#else
+#include "osapi.h"
+#include "spi_flash.h"
+#endif
+
+_Static_assert(sizeof(settings_t) == 8, "settings_t layout");
+_Static_assert(sizeof(settings_record) == 32, "settings_record layout");
+
+void ICACHE_FLASH_ATTR settings_defaults(settings_t *s) {
+    s->night_off_hour = NIGHT_OFF_HOUR;
+    s->night_on_hour = NIGHT_ON_HOUR;
+    s->night_wake_s = NIGHT_WAKE_S;
+    s->brightness_fixed = BRIGHTNESS_AUTO;
+    s->brightness_step = BRIGHTNESS_STEP;
+    s->show_seconds = 1;
+    s->reserved = 0;
+}
+
+bool ICACHE_FLASH_ATTR settings_valid(const settings_t *s) {
+    return s->night_off_hour <= 23 && s->night_on_hour <= 23 && s->night_wake_s >= 5 &&
+           s->night_wake_s <= 600 &&
+           (s->brightness_fixed <= 7 || s->brightness_fixed == BRIGHTNESS_AUTO) &&
+           s->brightness_step >= 10 && s->brightness_step <= 200 && s->show_seconds <= 1;
+}
+
+uint32_t ICACHE_FLASH_ATTR crc32(const void *data, uint32_t len) {
+    const uint8_t *p = data;
+    uint32_t crc = 0xFFFFFFFFu;
+    while (len--) {
+        crc ^= *p++;
+        for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1u));
+    }
+    return ~crc;
+}
+
+bool ICACHE_FLASH_ATTR settings_record_ok(const settings_record *r) {
+    return r->magic == SETTINGS_MAGIC && r->crc == crc32(r, offsetof(settings_record, crc)) &&
+           settings_valid(&r->s);
+}
+
+void ICACHE_FLASH_ATTR settings_record_seal(settings_record *r) {
+    r->magic = SETTINGS_MAGIC;
+    r->crc = crc32(r, offsetof(settings_record, crc));
+}
+
+#ifndef HOST_TEST
+settings_t settings;
+static uint32_t current_seq;
+static uint32_t current_addr;   // sector holding the newest record, 0 = none
+
+static bool ICACHE_FLASH_ATTR read_record(uint32_t addr, settings_record *r) {
+    return spi_flash_read(addr, (uint32 *)r, sizeof(*r)) == SPI_FLASH_RESULT_OK &&
+           settings_record_ok(r);
+}
+
+void ICACHE_FLASH_ATTR settings_load(void) {
+    settings_record a, b;
+    const bool ok_a = read_record(SETTINGS_SECTOR_A, &a);
+    const bool ok_b = read_record(SETTINGS_SECTOR_B, &b);
+    if (ok_a && (!ok_b || (int32_t)(a.seq - b.seq) > 0)) {
+        settings = a.s;
+        current_seq = a.seq;
+        current_addr = SETTINGS_SECTOR_A;
+    } else if (ok_b) {
+        settings = b.s;
+        current_seq = b.seq;
+        current_addr = SETTINGS_SECTOR_B;
+    } else {
+        settings_defaults(&settings);
+        current_seq = 0;
+        current_addr = 0;
+    }
+}
+
+bool ICACHE_FLASH_ATTR settings_save(void) {
+    if (!settings_valid(&settings)) return false;
+    settings_record r;
+    os_memset(&r, 0, sizeof(r));
+    r.seq = current_seq + 1;
+    r.s = settings;
+    settings_record_seal(&r);
+    const uint32_t addr = current_addr == SETTINGS_SECTOR_A ? SETTINGS_SECTOR_B : SETTINGS_SECTOR_A;
+    if (spi_flash_erase_sector((uint16)(addr / 4096)) != SPI_FLASH_RESULT_OK ||
+        spi_flash_write(addr, (uint32 *)&r, sizeof(r)) != SPI_FLASH_RESULT_OK) {
+        return false;
+    }
+    settings_record check;
+    if (!read_record(addr, &check) || check.seq != r.seq) return false;
+    current_seq = r.seq;
+    current_addr = addr;
+    return true;
+}
+#endif

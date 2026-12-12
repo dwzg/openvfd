@@ -4,7 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/http_util.h"
 #include "../src/policy.h"
+#include "../src/settings.h"
 #include "../src/rtc.h"
 #include "../src/sha256.h"
 #include "../src/tz.h"
@@ -180,7 +182,75 @@ static void test_policy(void) {
     printf("policy: ok\n");
 }
 
+static void test_http(void) {
+    static const char req[] =
+        "POST /settings HTTP/1.1\r\nHost: openvfd\r\ncontent-length: 27\r\n"
+        "X-Empty:\r\n\r\n"
+        "night_off=23&token=ab%2Bc&x";
+    const uint32_t len = sizeof(req) - 1;
+    const uint32_t hdr = http_header_end(req, len);
+    CHECK(hdr > 0 && memcmp(req + hdr, "night_off", 9) == 0, "header end");
+    CHECK(http_header_end(req, hdr - 1) == 0, "incomplete header");
+    char v[64];
+    CHECK(http_header(req, hdr, "Host", v, sizeof(v)) && strcmp(v, "openvfd") == 0, "Host");
+    CHECK(http_header(req, hdr, "CONTENT-LENGTH", v, sizeof(v)) && strcmp(v, "27") == 0, "case");
+    CHECK(http_header(req, hdr, "X-Empty", v, sizeof(v)) && v[0] == 0, "empty header");
+    CHECK(!http_header(req, hdr, "Cookie", v, sizeof(v)), "missing header");
+    CHECK(!http_header(req, hdr, "Hos", v, sizeof(v)), "prefix is not a match");
+    CHECK(http_header(req, hdr, "Host", v, 4) && strcmp(v, "ope") == 0, "truncated value");
+    CHECK(http_content_length(req, hdr) == 27, "content length");
+
+    const char *body = req + hdr;
+    const uint32_t blen = len - hdr;
+    int32_t n;
+    CHECK(http_form_int(body, blen, "night_off", 0, 23, &n) && n == 23, "form int");
+    CHECK(!http_form_int(body, blen, "night_off", 0, 22, &n), "form int range");
+    CHECK(!http_form_int(body, blen, "night", 0, 99, &n), "form key prefix");
+    CHECK(http_form_str(body, blen, "token", v, sizeof(v)) && strcmp(v, "ab+c") == 0, "urldecode");
+    CHECK(http_form_str(body, blen, "x", v, sizeof(v)) && v[0] == 0, "key without value");
+    CHECK(!http_form_str(body, blen, "token", v, 4), "too long is rejected");
+    static const char bad1[] = "a=%4", bad2[] = "a=%zz", bad3[] = "a=12x", ok1[] = "a=%41+b";
+    CHECK(!http_form_str(bad1, 4, "a", v, sizeof(v)), "truncated escape");
+    CHECK(!http_form_str(bad2, 5, "a", v, sizeof(v)), "bad escape");
+    CHECK(!http_form_int(bad3, 5, "a", 0, 99, &n), "non-digit int");
+    CHECK(http_form_str(ok1, 7, "a", v, sizeof(v)) && strcmp(v, "A b") == 0, "escape and plus");
+
+    printf("http: ok\n");
+}
+
+static void test_settings(void) {
+    settings_t s;
+    settings_defaults(&s);
+    CHECK(settings_valid(&s), "defaults valid");
+    settings_t t = s;
+    t.night_off_hour = 24;
+    CHECK(!settings_valid(&t), "hour 24 invalid");
+    t = s;
+    t.brightness_fixed = 8;
+    CHECK(!settings_valid(&t), "level 8 invalid");
+    t = s;
+    t.brightness_step = 5;
+    CHECK(!settings_valid(&t), "step 5 invalid");
+    CHECK(crc32("123456789", 9) == 0xCBF43926u, "crc32 check value");
+    settings_record r;
+    memset(&r, 0, sizeof(r));
+    r.seq = 7;
+    r.s = s;
+    settings_record_seal(&r);
+    CHECK(settings_record_ok(&r), "sealed record ok");
+    r.s.night_wake_s ^= 1;
+    CHECK(!settings_record_ok(&r), "bit flip detected");
+    r.s.night_wake_s ^= 1;
+    r.magic ^= 1;
+    CHECK(!settings_record_ok(&r), "bad magic");
+    memset(&r, 0xFF, sizeof(r));
+    CHECK(!settings_record_ok(&r), "erased flash is not a record");
+    printf("settings: ok\n");
+}
+
 int main(void) {
+    test_http();
+    test_settings();
     test_policy();
     test_rtc();
     test_sha256();

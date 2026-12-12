@@ -6,6 +6,7 @@ RX-8025T RTC), replacing the vendor firmware.
 - Network time over SNTP, Central European Time with daylight saving
 - Battery-backed RTC: correct time at power-up, before WiFi connects
 - Night mode (tube off, a key press shows the time), brightness from the light sensor
+- Configuration page at `http://openvfd/`
 - WPA2-only WiFi; credentials are compiled in and never stored in flash
 - Signed over-the-air updates (HMAC-SHA256, two flash slots)
 - ESP8266 NONOS SDK with a plain Makefile: no Arduino, register-level drivers
@@ -45,6 +46,7 @@ signed with it.
 
 - [Hardware reference](docs/hardware.md): components, GPIO map, segment map, tube supply
 - [Firmware notes](docs/firmware.md): design, flash layout, OTA, serial flashing, stock firmware
+- [OTA rollback concept](docs/ota-rollback.md) (draft)
 
 ## License
 
