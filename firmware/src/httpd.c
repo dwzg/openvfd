@@ -11,10 +11,11 @@
 #include "http_util.h"
 #include "settings.h"
 #include "tz.h"
+#include "tz_zones_api.h"
 
 #define HTTP_PORT     80
 #define RX_MAX        1536   // request incl. body; the settings form is ~150 bytes
-#define TX_MAX        6144   // the page is ~4.5 KB
+#define TX_MAX        8192   // the page is ~7 KB
 #define CHUNK         1400
 #define IDLE_TIMEOUT  10     // seconds
 
@@ -154,12 +155,12 @@ static void ICACHE_FLASH_ATTR page(bool saved) {
     p += os_sprintf(p, "<main><header><h1>openVFD</h1>");
     if (st.utc) {
         local_time lt;
-        tz_eu_local(st.utc, TZ_STD_OFFSET_S, &lt);
+        tz_local(st.utc, &settings_tz, &lt);
         p += os_sprintf(p,
                         "<div class=clock>%02d:%02d</div><div class=date>%s %04d-%02d-%02d · %s"
                         " · from %s</div>",
-                        lt.hour, lt.minute, WDAY[lt.wday], lt.year, lt.month, lt.day,
-                        lt.dst ? "CEST" : "CET", st.source);
+                        lt.hour, lt.minute, WDAY[lt.wday], lt.year, lt.month, lt.day, lt.abbr,
+                        st.source);
     } else {
         p += os_sprintf(p, "<div class=clock>--:--</div><div class=date>no valid time yet</div>");
     }
@@ -181,8 +182,24 @@ static void ICACHE_FLASH_ATTR page(bool saved) {
 
     p += os_sprintf(p, "<section class=card><h2>Settings</h2><form method=post action=/>"
                        "<input type=hidden name=t value=%s>"
-                       "<fieldset><legend>Night</legend><div class=row><label>Tube off from</label>",
+                       "<fieldset><legend>Time zone</legend><div class=row><select name=tz "
+                       "style='flex:1' onchange=\"p.hidden=value!='custom'\">",
                     token);
+    const bool custom = os_strcmp(s->tz_name, "custom") == 0;
+    char zone[TZ_NAME_MAX];
+    for (uint32_t i = 0; tz_zone_at(i, zone, sizeof(zone), 0, 0); i++) {
+        p += os_sprintf(p, "<option%s>%s", os_strcmp(zone, s->tz_name) == 0 ? " selected" : "",
+                        zone);
+    }
+    p += os_sprintf(p,
+                    "<option value=custom%s>other: POSIX TZ rule</select></div>"
+                    "<div id=p%s><div class=row><input name=tzp maxlength=%u value=\"%s\" "
+                    "style='flex:1'></div><p class=hint>For example CET-1CEST,M3.5.0,M10.5.0/3 "
+                    "(the last line of the zone file in /usr/share/zoneinfo).</p></div>"
+                    "</fieldset><fieldset><legend>Night</legend><div class=row>"
+                    "<label>Tube off from</label>",
+                    custom ? " selected" : "", custom ? "" : " hidden", TZ_POSIX_MAX - 1,
+                    s->tz_posix);
     p = hour_select(p, "off", s->night_off_hour);
     p += os_sprintf(p, "<span>to</span>");
     p = hour_select(p, "on", s->night_on_hour);
@@ -227,6 +244,25 @@ static void ICACHE_FLASH_ATTR handle_post(const char *body, uint32_t len) {
         simple("400 Bad Request", "", "Invalid value. Go back and check the fields.");
         return;
     }
+    char zone[TZ_NAME_MAX], posix[TZ_POSIX_MAX];
+    if (!http_form_str(body, len, "tz", zone, sizeof(zone))) {
+        simple("400 Bad Request", "", "No time zone selected.");
+        return;
+    }
+    if (os_strcmp(zone, "custom") == 0) {
+        tz_rule rule;
+        if (!http_form_str(body, len, "tzp", posix, sizeof(posix)) || !tz_parse(posix, &rule)) {
+            simple("400 Bad Request", "", "That is not a valid POSIX TZ rule. Go back and check it.");
+            return;
+        }
+    } else if (!tz_zone_find(zone, posix, sizeof(posix))) {
+        simple("400 Bad Request", "", "Unknown time zone.");
+        return;
+    }
+    os_memset(n.tz_name, 0, sizeof(n.tz_name));
+    os_memset(n.tz_posix, 0, sizeof(n.tz_posix));
+    os_strcpy(n.tz_name, zone);
+    os_strcpy(n.tz_posix, posix);
     char sec[2];
     n.night_off_hour = (uint8_t)off;
     n.night_on_hour = (uint8_t)on;
@@ -239,9 +275,10 @@ static void ICACHE_FLASH_ATTR handle_post(const char *body, uint32_t len) {
     app_settings_changed();
     char bright[10] = "auto";
     if (n.brightness_fixed != BRIGHTNESS_AUTO) os_sprintf(bright, "fixed %u", n.brightness_fixed);
-    os_printf("httpd: settings %s: night %02u-%02u, wake %u s, brightness %s, step %u, seconds %u\n",
+    os_printf("httpd: settings %s: night %02u-%02u, wake %u s, brightness %s, step %u, seconds %u, "
+              "zone %s (%s)\n",
               ok ? "saved" : "applied, SAVE FAILED", n.night_off_hour, n.night_on_hour,
-              n.night_wake_s, bright, n.brightness_step, n.show_seconds);
+              n.night_wake_s, bright, n.brightness_step, n.show_seconds, n.tz_name, n.tz_posix);
     if (ok) {
         simple("303 See Other", "Location: /?saved\r\n", "Saved.");
     } else {

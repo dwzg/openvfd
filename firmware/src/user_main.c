@@ -1,7 +1,7 @@
 // openVFD firmware, NONOS SDK.
 //
 // Time: SNTP over WiFi (WPA2 only); until it answers, the RX-8025T RTC, which holds UTC and is
-// set from SNTP (rtc.h). tz.c converts to Europe/Berlin. Without any valid time the face shows
+// set from SNTP (rtc.h). tz.c converts to local time with the configured POSIX TZ rule. Without any valid time the face shows
 // the numerals with the dot blinking.
 // Display: brightness follows the light sensor; the tube supply is off at night.
 // Key1: tube on/off by day, show the time for a while at night. Key2: seconds hand on/off.
@@ -84,7 +84,7 @@ static void ICACHE_FLASH_ATTR report(const local_time *lt) {
     os_printf("%04d-%02d-%02d %02d:%02d:%02d %s (%s) | wifi %s | tube %s, pwm high %u..%u ticks, "
               "+%u pulses | ldr %u, level %u%s | heap %u\n",
               lt->year, lt->month, lt->day, lt->hour, lt->minute, lt->second,
-              lt->dst ? "CEST" : "CET", SRC_NAME[shown_src], net_has_ip() ? "up" : "down",
+              lt->abbr, SRC_NAME[shown_src], net_has_ip() ? "up" : "down",
               tube_on ? "on" : "off", st.high_min, st.high_max, st.pulses - last_pulses,
               adc_avg16 / 16, brightness, policy.night ? ", night" : "",
               system_get_free_heap_size());
@@ -177,7 +177,7 @@ static void ICACHE_FLASH_ATTR render(void) {
     if (src == SRC_SNTP) rtc_sync(utc);
 
     local_time lt;
-    tz_eu_local(utc, TZ_STD_OFFSET_S, &lt);
+    tz_local(utc, &settings_tz, &lt);
     face_clock(frame, lt.hour, lt.minute, lt.second, settings.show_seconds);
     pt6315_write(frame);
 
@@ -283,10 +283,12 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
         os_printf("rtc: %s\n", rs == RTC_INVALID ? "time invalid (VLF or bad registers)" : "no answer");
     }
     settings_load();
-    os_printf("settings: night %02u-%02u, wake %u s, brightness %s, step %u, seconds hand %s\n",
+    os_printf("settings: night %02u-%02u, wake %u s, brightness %s, step %u, seconds hand %s, "
+              "zone %s (%s)\n",
               settings.night_off_hour, settings.night_on_hour, settings.night_wake_s,
               settings.brightness_fixed == BRIGHTNESS_AUTO ? "auto" : "fixed",
-              settings.brightness_step, settings.show_seconds ? "on" : "off");
+              settings.brightness_step, settings.show_seconds ? "on" : "off", settings.tz_name,
+              settings.tz_posix);
 
     update_brightness();   // first light reading before the first frame
     os_timer_disarm(&frame_timer);

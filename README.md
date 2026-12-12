@@ -3,7 +3,7 @@
 Open firmware for a VFD "analog" clock sold on AliExpress (ESP8285, PT6315 VFD controller,
 RX-8025T RTC), replacing the vendor firmware.
 
-- Network time over SNTP, Central European Time with daylight saving
+- Network time over SNTP, any time zone with its daylight saving rule (default Europe/Berlin)
 - Battery-backed RTC: correct time at power-up, before WiFi connects
 - Night mode (tube off, a key press shows the time), brightness from the light sensor
 - Configuration page at `http://openvfd/`

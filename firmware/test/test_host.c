@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/tz_zones.h"   // TZ_ZONE_COUNT (the table itself is in tz_zones.c)
+
 #include "../src/http_util.h"
 #include "../src/policy.h"
 #include "../src/rollback.h"
@@ -14,6 +16,8 @@
 #include "rtc_vectors.h"
 #include "sha_vectors.h"
 #include "tz_vectors.h"
+#include "tz_zone_vectors.h"
+#include "../src/tz_zones_api.h"
 
 static int failures;
 
@@ -28,10 +32,12 @@ static int failures;
     } while (0)
 
 static void test_tz(void) {
+    tz_rule berlin;
+    CHECK(tz_parse("CET-1CEST,M3.5.0,M10.5.0/3", &berlin), "parse Berlin");
     const size_t n = sizeof(VEC) / sizeof(VEC[0]);
     for (size_t i = 0; i < n; i++) {
         local_time lt;
-        tz_eu_local(VEC[i].utc, 3600, &lt);
+        tz_local(VEC[i].utc, &berlin, &lt);
         CHECK(lt.year == VEC[i].y && lt.month == VEC[i].mo && lt.day == VEC[i].d &&
                   lt.hour == VEC[i].h && lt.minute == VEC[i].mi && lt.second == VEC[i].s &&
                   lt.wday == VEC[i].wd && lt.dst == VEC[i].dst,
@@ -41,7 +47,67 @@ static void test_tz(void) {
               lt.dst, VEC[i].y, VEC[i].mo, VEC[i].d, VEC[i].h, VEC[i].mi, VEC[i].s, VEC[i].wd,
               VEC[i].dst);
     }
-    printf("tz: %zu vectors\n", n);
+    printf("tz: %zu Europe/Berlin vectors 1996-2099\n", n);
+
+    // Every zone of the page's list against Python's zoneinfo, 2027-2037.
+    const size_t m = sizeof(ZVEC) / sizeof(ZVEC[0]);
+    uint32_t zone_idx = 0xFFFFFFFF;
+    tz_rule rule;
+    char name[TZ_NAME_MAX], posix[TZ_POSIX_MAX];
+    for (size_t i = 0; i < m; i++) {
+        if (ZVEC[i].zone != zone_idx) {
+            zone_idx = ZVEC[i].zone;
+            CHECK(tz_zone_at(zone_idx, name, sizeof(name), posix, sizeof(posix)), "zone %u", zone_idx);
+            CHECK(tz_parse(posix, &rule), "parse %s: %s", name, posix);
+        }
+        local_time lt;
+        tz_local(ZVEC[i].utc, &rule, &lt);
+        CHECK(lt.year == ZVEC[i].y && lt.month == ZVEC[i].mo && lt.day == ZVEC[i].d &&
+                  lt.hour == ZVEC[i].h && lt.minute == ZVEC[i].mi && lt.second == ZVEC[i].s &&
+                  lt.wday == ZVEC[i].wd && strcmp(lt.abbr, ZVEC[i].abbr) == 0,
+              "%s utc %u: got %04d-%02d-%02d %02d:%02d:%02d %s, want %04d-%02d-%02d %02d:%02d:%02d %s",
+              name, ZVEC[i].utc, lt.year, lt.month, lt.day, lt.hour, lt.minute, lt.second, lt.abbr,
+              ZVEC[i].y, ZVEC[i].mo, ZVEC[i].d, ZVEC[i].h, ZVEC[i].mi, ZVEC[i].s, ZVEC[i].abbr);
+    }
+    printf("tz: %zu vectors in %u zones 2027-2037\n", m, zone_idx + 1);
+
+    CHECK(tz_zone_find("Europe/Berlin", posix, sizeof(posix)) &&
+              strcmp(posix, "CET-1CEST,M3.5.0,M10.5.0/3") == 0, "find Berlin");
+    CHECK(!tz_zone_find("Europe/Berli", posix, sizeof(posix)), "prefix is not a zone");
+    CHECK(!tz_zone_find("Europe/Berlin2", posix, sizeof(posix)), "longer name is not a zone");
+    CHECK(!tz_zone_find("Europe/Berlin", posix, 8), "too small buffer");
+    CHECK(!tz_zone_at(TZ_ZONE_COUNT, name, sizeof(name), posix, sizeof(posix)), "past end");
+
+    static const char *const good[] = {
+        "UTC0", "<+0545>-5:45", "EST5EDT,M3.2.0,M11.1.0", "IST-1GMT0,M10.5.0,M3.5.0/1",
+        "<-02>2<-01>,M3.5.0/-1,M10.5.0/0", "AAA3BBB,J60/2,J300/2", "AAA3BBB,59,300",
+        "AAA-10BBB-11:30,M10.1.0,M4.1.0/3", "XXX+3:30:15", "<-04>4<-03>,M9.1.6/24,M4.1.6/24",
+        "AAA0BBB,M3.5.0/167,M10.5.0/-167",
+    };
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        CHECK(tz_parse(good[i], &rule), "should parse: %s", good[i]);
+    }
+    static const char *const bad[] = {
+        "", "CE-1", "CET", "CET-25", "CET-1CEST", "CET-1CEST,M3.5.0", "CET-1CEST,M13.5.0,M10.5.0",
+        "CET-1CEST,M3.6.0,M10.5.0", "CET-1CEST,M3.5.7,M10.5.0", "CET-1CEST,M3.0.0,M10.5.0",
+        "CET-1CEST,J0,J300", "CET-1CEST,366,300", "CET-1CEST,M3.5.0/168,M10.5.0",
+        "CET-1:60", "<+05", "<+0>-5", "CET-1 ", "CET-1CEST,M3.5.0,M10.5.0,", "CETTTTTT-1",
+        "CET-1CEST,M3.5.0,M10.5.0/3x",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(!tz_parse(bad[i], &rule), "should not parse: \"%s\"", bad[i]);
+    }
+    // Julian forms: J60 is March 1 in every year, 59 is March 1 only in a leap year.
+    tz_rule j;
+    local_time lt;
+    tz_parse("AAA0BBB,J60/0,J61/0", &j);
+    tz_local(1709251200u, &j, &lt);   // 2024-03-01 00:00 UTC (leap year)
+    CHECK(lt.dst && lt.hour == 1, "J60 in a leap year is March 1");
+    tz_parse("AAA0BBB,59/0,60/0", &j);   // zero-based, leap day counted: 59 = February 29
+    tz_local(1709164800u, &j, &lt);       // 2024-02-29 00:00 UTC
+    CHECK(lt.dst, "day 59 in a leap year is February 29");
+    tz_local(1709251200u, &j, &lt);       // 2024-03-01 00:00 UTC
+    CHECK(!lt.dst, "day 60 in a leap year is March 1");
 }
 
 static void test_civil_roundtrip(void) {
@@ -246,6 +312,27 @@ static void test_settings(void) {
     CHECK(!settings_record_ok(&r), "bad magic");
     memset(&r, 0xFF, sizeof(r));
     CHECK(!settings_record_ok(&r), "erased flash is not a record");
+    t = s;
+    strcpy(t.tz_posix, "CET-1CEST");
+    CHECK(!settings_valid(&t), "invalid POSIX rule rejected");
+    t = s;
+    memset(t.tz_name, 'A', sizeof(t.tz_name));
+    CHECK(!settings_valid(&t), "unterminated zone name rejected");
+
+    settings_record_v1 v1;
+    memset(&v1, 0, sizeof(v1));
+    v1.magic = SETTINGS_MAGIC_V1;
+    v1.seq = 3;
+    const uint8_t old_s[8] = {22, 7, 45, 0, 5, 60, 0, 0};   // night 22-07, wake 45, level 5
+    memcpy(v1.s, old_s, 8);
+    v1.crc = crc32(&v1, 28);
+    settings_t mig;
+    CHECK(settings_migrate_v1(&v1, &mig) && mig.night_off_hour == 22 && mig.night_on_hour == 7 &&
+              mig.night_wake_s == 45 && mig.brightness_fixed == 5 && mig.brightness_step == 60 &&
+              mig.show_seconds == 0 && strcmp(mig.tz_name, "Europe/Berlin") == 0,
+          "v1 migration keeps settings, adds default zone");
+    v1.crc ^= 1;
+    CHECK(!settings_migrate_v1(&v1, &mig), "v1 with bad CRC not migrated");
     printf("settings: ok\n");
 }
 

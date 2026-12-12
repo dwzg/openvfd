@@ -2,7 +2,7 @@
 // changed on the configuration page (http://openvfd/) and are then kept in flash.
 #pragma once
 
-#define TZ_STD_OFFSET_S 3600   // Europe/Berlin: CET = UTC+1, CEST = UTC+2 (EU rule in tz.c)
+// Default time zone: TZ_DEFAULT_NAME in tz_zones.h (generated, Europe/Berlin).
 
 // Night: tube supply off from NIGHT_OFF_HOUR:00 to NIGHT_ON_HOUR:00 local time (saves the tube).
 // Equal values disable it. A Key1 press during the night shows the time for NIGHT_WAKE_S.

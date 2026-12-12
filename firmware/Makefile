@@ -108,11 +108,12 @@ monitor:
 
 test: | $(BUILD)
 	$(HOST_PYTHON) -I test/gen_tz_vectors.py > $(BUILD)/tz_vectors.h
+	$(HOST_PYTHON) -I test/gen_tz_zones.py vectors > $(BUILD)/tz_zone_vectors.h
 	$(HOST_PYTHON) -I test/gen_sha_vectors.py > $(BUILD)/sha_vectors.h
 	$(HOST_PYTHON) -I test/gen_rtc_vectors.py > $(BUILD)/rtc_vectors.h
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -DHOST_TEST -I$(BUILD) -o $(BUILD)/test_host \
 	    test/test_host.c src/tz.c src/sha256.c src/rtc.c src/policy.c \
-	    src/settings.c src/http_util.c src/rollback.c
+	    src/settings.c src/http_util.c src/rollback.c src/tz_zones.c
 	$(BUILD)/test_host
 
 clean:
