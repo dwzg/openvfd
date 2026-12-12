@@ -57,7 +57,7 @@ clock with the test firmware in `hwtest/` (2026-12-12).
 | 3 | UART RX | continuity |
 | 4 | I²C SCL, RX-8025T at 0x32 | RE + HW |
 | 5 | I²C SDA, RX-8025T at 0x32 | RE + HW |
-| 9 | PWM 25 kHz, duty 20/255 — tube supply (filament or boost, unknown) | RE + HW |
+| 9 | PWM 25 kHz, duty 20/255 — tube supply, most likely filament (see below); ESP-12H bottom pad 3 | RE + HW |
 | 10 | output, high = on — tube supply | RE + HW |
 | 12 | PT6315 CLK (data latched on rising edge) | RE + HW |
 | 13 | PT6315 STB (active low) | RE + HW |
@@ -125,3 +125,21 @@ Seconds hand is optional (setting at `0x3ffe85c8`, default on).
 
 The RX-8025T held 2020-06-04 ~21:00 (weekday bit consistent) on 2026-12-12: it runs from the
 CR1220, but the stock firmware never wrote NTP time back to it.
+
+## Tube supply PWM (own firmware, `firmware/src/supply.c`)
+
+Measured 2026-12-12 on ESP-12H bottom row pad 3 (antenna up, counted from the left) against
+header pin 2, with GPIO10 low:
+
+| Wait loop | Self-measured high time | Meter, frequency | Meter, DC |
+|---|---|---|---|
+| 250 ticks, no compensation | 296 ticks (3.70 µs) | 25.00 kHz | 0.30 V |
+| 204 ticks (overhead 46) | 242 ticks (3.03 µs) | 25.00 kHz | 0.2527 V |
+
+Target: 250 ticks = 3.125 µs = 0.258 V. The self-measurement agrees with the meter within ~1 %.
+
+Why GPIO9 is most likely the filament: 5 V at 20/255 gives 1.4 V RMS, a typical small-VFD
+filament voltage, while a boost converter at 7.8 % duty would only reach ~5.4 V; and the stock
+wake sequence (PWM, 500 ms, then GPIO10) is the usual "heat filament, then high voltage" order.
+Not measured. A pin stuck high would put 5 V DC on the filament, hence the one-NMI design that
+always ends the pulse inside the handler.
