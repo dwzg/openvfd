@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/policy.h"
 #include "../src/rtc.h"
 #include "../src/sha256.h"
 #include "../src/tz.h"
@@ -125,7 +126,62 @@ static void test_rtc(void) {
     printf("rtc: %zu vectors, %zu invalid images\n", n, sizeof(bad) / sizeof(bad[0]));
 }
 
+static void test_policy(void) {
+    // night window 0..6, 22..6 (wrapping), disabled
+    for (int h = 0; h < 24; h++) {
+        CHECK(night_window(h, 0, 6) == (h < 6), "night 0-6 hour %d", h);
+        CHECK(night_window(h, 22, 6) == (h >= 22 || h < 6), "night 22-6 hour %d", h);
+        CHECK(!night_window(h, 5, 5), "night disabled hour %d", h);
+    }
+    // brightness: stock mapping without hysteresis, monotonic, no flapping at a boundary
+    for (uint32_t a = 0; a < 1024; a++) {
+        const uint8_t want = a / 50 > 7 ? 7 : (uint8_t)(a / 50);
+        CHECK(brightness_level(0, a, 50, 0) == want, "brightness from 0 at %u", a);
+        CHECK(brightness_level(7, a, 50, 0) == want, "brightness from 7 at %u", a);
+    }
+    CHECK(brightness_level(2, 155, 50, 8) == 2, "hyst: 155 stays at 2");
+    CHECK(brightness_level(2, 158, 50, 8) == 3, "hyst: 158 goes to 3");
+    CHECK(brightness_level(3, 143, 50, 8) == 3, "hyst: 143 stays at 3");
+    CHECK(brightness_level(3, 141, 50, 8) == 2, "hyst: 141 goes to 2");
+    CHECK(brightness_level(0, 1023, 50, 8) == 7 && brightness_level(7, 0, 50, 8) == 0, "range");
+    uint8_t lvl = 0;
+    for (uint32_t a = 145; a < 156; a++) {   // wobble around the 2/3 boundary at 150
+        lvl = brightness_level(lvl, a, 50, 8);
+        if (a == 145) lvl = 2;
+        CHECK(lvl == 2, "hyst wobble at %u", a);
+    }
+
+    tube_policy p = {0};
+    tube_policy_update(&p, false, 0);
+    CHECK(tube_policy_on(&p), "day: on");
+    tube_policy_key(&p, 0, 30000);
+    CHECK(!tube_policy_on(&p), "day: key -> off");
+    tube_policy_update(&p, true, 1000);
+    CHECK(!tube_policy_on(&p), "night: off");
+    tube_policy_key(&p, 2000, 30000);
+    CHECK(tube_policy_on(&p), "night: key -> wake");
+    tube_policy_update(&p, true, 31999);
+    CHECK(tube_policy_on(&p), "night: still awake at 29.999 s");
+    tube_policy_update(&p, true, 32000);
+    CHECK(!tube_policy_on(&p), "night: wake over at 30 s");
+    tube_policy_key(&p, 40000, 30000);
+    tube_policy_key(&p, 41000, 30000);
+    CHECK(!tube_policy_on(&p), "night: second key ends wake");
+    tube_policy_key(&p, 50000, 30000);
+    tube_policy_update(&p, false, 51000);
+    CHECK(tube_policy_on(&p), "morning: on, wake state cleared");
+    tube_policy_key(&p, 0xFFFFF000u, 30000);   // wake across the 32-bit wrap: not used by day
+    tube_policy_update(&p, true, 0xFFFFF100u);
+    tube_policy_key(&p, 0xFFFFF100u, 30000);
+    tube_policy_update(&p, true, 0x00001000u);
+    CHECK(tube_policy_on(&p), "wake across ms wrap still on");
+    tube_policy_update(&p, true, 0x00007000u);
+    CHECK(!tube_policy_on(&p), "wake across ms wrap ends");
+    printf("policy: ok\n");
+}
+
 int main(void) {
+    test_policy();
     test_rtc();
     test_sha256();
     test_tz();

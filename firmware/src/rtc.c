@@ -71,4 +71,7 @@ bool ICACHE_FLASH_ATTR rtc_write(uint32_t utc) {
     return i2c_write_reg(RTC_ADDR, 0x00, r, sizeof(r)) &&
            i2c_write_reg(RTC_ADDR, 0x0D, ctrl_regs, sizeof(ctrl_regs));
 }
+
+bool ICACHE_FLASH_ATTR rtc_ram_read(uint8_t *value) { return i2c_read_reg(RTC_ADDR, 0x07, value, 1); }
+bool ICACHE_FLASH_ATTR rtc_ram_write(uint8_t value) { return i2c_write_reg(RTC_ADDR, 0x07, &value, 1); }
 #endif

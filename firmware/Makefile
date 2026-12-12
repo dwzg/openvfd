@@ -9,7 +9,7 @@
 #                     (clock in bootloader mode: hold Key2, power-cycle, release)
 #   make flash-all    serial: like flash, plus RF/PHY data (after an erase or another firmware)
 #   make monitor      serial console, 115200 baud
-#   make test         host-side unit tests (time zone, RTC registers, SHA-256/HMAC), host compiler
+#   make test         host-side unit tests (time zone, RTC, display policy, SHA-256/HMAC), host compiler
 #
 # WiFi credentials: copy secrets.h.example to src/secrets.h (gitignored) and fill it in.
 # The OTA key src/ota_key.h is generated on the first build (gitignored); keep it, or the
@@ -107,7 +107,7 @@ test: | $(BUILD)
 	$(HOST_PYTHON) -I test/gen_sha_vectors.py > $(BUILD)/sha_vectors.h
 	$(HOST_PYTHON) -I test/gen_rtc_vectors.py > $(BUILD)/rtc_vectors.h
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -DHOST_TEST -I$(BUILD) -o $(BUILD)/test_host \
-	    test/test_host.c src/tz.c src/sha256.c src/rtc.c
+	    test/test_host.c src/tz.c src/sha256.c src/rtc.c src/policy.c
 	$(BUILD)/test_host
 
 clean:
