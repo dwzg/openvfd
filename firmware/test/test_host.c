@@ -12,7 +12,6 @@
 #include "../src/rollback.h"
 #include "../src/settings.h"
 #include "../src/rtc.h"
-#include "../src/rtc_clock.h"
 #include "../src/sha256.h"
 #include "../src/tz.h"
 #include "rtc_vectors.h"
@@ -300,10 +299,6 @@ static void test_settings(void) {
     t = s;
     t.brightness_step = 5;
     CHECK(!settings_valid(&t), "step 5 invalid");
-    CHECK(s.ntp_server == 0, "ntp server off by default");
-    t = s;
-    t.ntp_server = 2;
-    CHECK(!settings_valid(&t), "ntp_server 2 invalid");
     CHECK(crc32("123456789", 9) == 0xCBF43926u, "crc32 check value");
     settings_record r;
     memset(&r, 0, sizeof(r));
@@ -356,16 +351,12 @@ static void test_rollback(void) {
     printf("rollback: ok\n");
 }
 
-static uint32_t get32(const uint8_t *p) {
-    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-}
-
 static void put32(uint8_t *p, uint32_t v) {
     for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (24 - 8 * i));
 }
 
 // Answer of a server that received at `rx` and sent at `tx` (microseconds since 1970).
-static void make_answer(uint8_t p[NTP_PACKET_LEN], const uint8_t *cookie, uint64_t rx, uint64_t tx) {
+static void ntp_answer(uint8_t p[NTP_PACKET_LEN], const uint8_t *cookie, uint64_t rx, uint64_t tx) {
     memset(p, 0, NTP_PACKET_LEN);
     p[0] = 4 << 3 | 4;
     p[1] = 2;
@@ -380,7 +371,8 @@ static void make_answer(uint8_t p[NTP_PACKET_LEN], const uint8_t *cookie, uint64
 static void test_ntp(void) {
     const uint8_t cookie[NTP_COOKIE_LEN] = {1, 2, 3, 4, 5, 6, 7, 8};
     uint8_t p[NTP_PACKET_LEN + 4];
-    ntp_answer a;
+    uint64_t utc;
+    uint32_t rtt;
 
     ntp_request(p, cookie);
     CHECK(p[0] == 0x23 && memcmp(p + 40, cookie, 8) == 0, "request header and cookie");
@@ -391,18 +383,18 @@ static void test_ntp(void) {
                                2085978496500000u, 4102444800123456u};
     for (unsigned i = 0; i < sizeof(starts) / sizeof(starts[0]); i++) {
         const uint64_t t = starts[i];
-        make_answer(p, cookie, t + 30000, t + 32000);
-        CHECK(ntp_parse(p, 48, cookie, 5000000, 5062000, &a), "answer %u accepted", i);
-        CHECK(a.utc_us == t + 62000 && a.rtt_us == 60000, "answer %u: utc off by %lld us, rtt %u",
-              i, (long long)(a.utc_us - (t + 62000)), a.rtt_us);
+        ntp_answer(p, cookie, t + 30000, t + 32000);
+        CHECK(ntp_parse(p, 48, cookie, 5000000, 5062000, &utc, &rtt), "answer %u accepted", i);
+        CHECK(utc == t + 62000 && rtt == 60000, "answer %u: utc off by %lld us, rtt %u", i,
+              (long long)(utc - (t + 62000)), rtt);
     }
 
     const uint64_t t = starts[0];
 #define REJECT(what, change)                                                                  \
     do {                                                                                      \
-        make_answer(p, cookie, t, t);                                                          \
+        ntp_answer(p, cookie, t, t);                                                          \
         change;                                                                               \
-        CHECK(!ntp_parse(p, 48, cookie, 0, 60000, &a), "rejected: " what);            \
+        CHECK(!ntp_parse(p, 48, cookie, 0, 60000, &utc, &rtt), "rejected: " what);            \
     } while (0)
     REJECT("client mode", p[0] = 0x23);
     REJECT("unsynchronized server", p[0] |= 0xC0);
@@ -410,15 +402,15 @@ static void test_ntp(void) {
     REJECT("stratum 16", p[1] = 16);
     REJECT("wrong cookie", p[31] ^= 1);
     REJECT("no transmit time", memset(p + 40, 0, 8));
-    REJECT("sent before received", make_answer(p, cookie, t + 1000, t));
-    REJECT("before 2026", make_answer(p, cookie, 1700000000000000u, 1700000000000000u));
+    REJECT("sent before received", ntp_answer(p, cookie, t + 1000, t));
+    REJECT("before 2026", ntp_answer(p, cookie, 1700000000000000u, 1700000000000000u));
 #undef REJECT
-    make_answer(p, cookie, t, t);
-    CHECK(!ntp_parse(p, 47, cookie, 0, 60000, &a), "rejected: short");
-    CHECK(ntp_parse(p, 48, cookie, 0, 1000000, &a), "1 s round trip accepted");
-    CHECK(!ntp_parse(p, 48, cookie, 0, 1000001, &a), "rejected: slower");
-    make_answer(p, cookie, t, t + 70000);
-    CHECK(ntp_parse(p, 48, cookie, 0, 60000, &a) && a.rtt_us == 0, "round trip never negative");
+    ntp_answer(p, cookie, t, t);
+    CHECK(!ntp_parse(p, 47, cookie, 0, 60000, &utc, &rtt), "rejected: short");
+    CHECK(ntp_parse(p, 48, cookie, 0, 1000000, &utc, &rtt), "1 s round trip accepted");
+    CHECK(!ntp_parse(p, 48, cookie, 0, 1000001, &utc, &rtt), "rejected: slower");
+    ntp_answer(p, cookie, t, t + 70000);
+    CHECK(ntp_parse(p, 48, cookie, 0, 60000, &utc, &rtt) && rtt == 0, "round trip never negative");
 
     // 64-bit clock: 200 days in 50 ms steps through many wraps, then a small step back.
     uint64_t mono = 0, real = 0;
@@ -431,136 +423,6 @@ static void test_ntp(void) {
     printf("ntp: ok\n");
 }
 
-static void test_ntp_server(void) {
-    const uint8_t cookie[NTP_COOKIE_LEN] = {9, 8, 7, 6, 5, 4, 3, 2};
-    const uint64_t t = 1797148800250000u;
-    const uint32_t sec = (uint32_t)(t / 1000000);
-    uint8_t req[NTP_PACKET_LEN], p[NTP_PACKET_LEN];
-    ntp_answer a;
-    ntp_source s = {.last_sync = sec - 1000, .upstream_known = true, .upstream_ip = {192, 0, 2, 1},
-                    .upstream = {.stratum = 2, .root_delay_us = 8000, .root_disp_us = 3000,
-                                 .rtt_us = 12000},
-                    .error_us = 2000};
-    ntp_request(req, cookie);
-    req[2] = 6;
-
-    // Our own client must accept the answer and get the same time back.
-    CHECK(ntp_reply(p, req, 48, &s, t, t + 400), "answers a client");
-    CHECK(ntp_parse(p, 48, cookie, 0, 10400, &a), "own client accepts the answer");
-    CHECK(a.utc_us == t + 400 + 5000 && a.rtt_us == 10000, "time through server and client");
-    CHECK(p[0] == 0x24 && p[1] == 3 && p[2] == 6, "version 4, stratum upstream + 1, poll copied");
-    CHECK(memcmp(p + 12, s.upstream_ip, 4) == 0, "reference: upstream");
-    CHECK(get32(p + 16) == s.last_sync + 2208988800u, "reference time: last sync");
-    // Delay 8 + 12 ms, dispersion 3 + 2 ms + 1000 s * 10 ppm; rounded up by at most 1/65536 s.
-    CHECK(a.root_delay_us >= 19999 && a.root_delay_us < 20016, "root delay %u", a.root_delay_us);
-    CHECK(a.root_disp_us >= 14999 && a.root_disp_us < 15016, "root dispersion %u", a.root_disp_us);
-
-    req[0] = 3 << 3 | 3;
-    CHECK(ntp_reply(p, req, 48, &s, t, t) && p[0] == 0x1C, "version 3 answered as version 3");
-    CHECK(!ntp_reply(p, req, 47, &s, t, t), "short request ignored");
-    static const uint8_t other_modes[] = {0x20, 0x21, 0x22, 0x24, 0x25, 0x26, 0x27, 0x03, 0x2B};
-    for (unsigned i = 0; i < sizeof(other_modes); i++) {
-        req[0] = other_modes[i];
-        CHECK(!ntp_reply(p, req, 48, &s, t, t), "first byte %02x ignored", other_modes[i]);
-    }
-    ntp_request(req, cookie);
-
-    // Long outage: RTC, worse stratum, growing error bound.
-    s.last_sync = sec - 10 * 86400;
-    CHECK(ntp_reply(p, req, 48, &s, t, t) && ntp_parse(p, 48, cookie, 0, 0, &a), "holdover");
-    CHECK(a.stratum == 10 && p[12] == 127, "holdover stratum and reference");
-    CHECK(a.root_disp_us >= 8645000 - 1 && a.root_disp_us < 8645016, "10 days: %u", a.root_disp_us);
-    // After a power cut: the upstream of the last sync is not known.
-    s.last_sync = sec - 3600;
-    s.upstream_known = false;
-    CHECK(ntp_reply(p, req, 48, &s, t, t) && ntp_parse(p, 48, cookie, 0, 0, &a), "after restart");
-    CHECK(a.stratum == 10 && a.root_disp_us >= 538000 - 1 && a.root_disp_us < 538016, "restart %u",
-          a.root_disp_us);
-
-    // Not synchronized: says so and carries no time.
-#define UNSYNC(what, ...)                                                                     \
-    do {                                                                                      \
-        ntp_source u = s;                                                                     \
-        uint64_t now = t;                                                                     \
-        __VA_ARGS__;                                                                          \
-        CHECK(ntp_reply(p, req, 48, &u, now, now) && p[0] >> 6 == 3 && p[1] == 0 &&           \
-                  get32(p + 40) == 0 && !ntp_parse(p, 48, cookie, 0, 0, &a),                  \
-              "not synchronized: " what);                                                     \
-    } while (0)
-    UNSYNC("no time", now = 0);
-    UNSYNC("never synced", u.last_sync = 0);
-    UNSYNC("sync in the future", u.last_sync = sec + 2);
-    UNSYNC("error bound over 16 s", u.last_sync = sec - 20 * 86400);
-    UNSYNC("upstream stratum 15", u.upstream_known = true; u.upstream.stratum = 15);
-#undef UNSYNC
-    printf("ntp server: ok\n");
-}
-
-// The firmware's read schedule (timesync.c) against an RTC and a counter that drift apart.
-// Returns the largest interpolation error after `settle_s`.
-static int64_t simulate_rtc(double rtc_ppm, double phase_us, unsigned seconds, unsigned settle_s) {
-    const uint32_t base = 1797148800;
-    rtc_clock c = {0};
-    int64_t worst = 0;
-    double next_tick = 0, next_read = 1000000;
-    uint32_t rnd = 12345;
-    while (next_read < seconds * 1e6) {
-        const bool tick = next_tick < next_read;
-        double now = tick ? next_tick : next_read;
-        rnd = rnd * 1103515245u + 12345u;
-        now += (rnd >> 16) % 2000;   // timers run up to 2 ms late
-        if (tick) next_tick += 50000;
-        if (tick && c.valid && rtc_clock_error_us(&c, (uint64_t)now) < 100000) continue;
-        // The chip latches its time somewhere within the 2.2 ms read.
-        const double latched = now + (rnd >> 8) % 2200;
-        const double rtc_us = phase_us + latched * (1 + rtc_ppm / 1e6);
-        rtc_clock_read(&c, (uint64_t)now, (uint64_t)now + 2200, base + (uint32_t)(rtc_us / 1e6));
-        const uint64_t t = (uint64_t)now + 2200;
-        const double truth = base * 1e6 + phase_us + t * (1 + rtc_ppm / 1e6);
-        const int64_t err = (int64_t)(rtc_clock_utc_us(&c, t) - (uint64_t)truth);
-        const int64_t a = err < 0 ? -err : err;
-        if (t > settle_s * 1000000ull && a > worst) worst = a;
-        CHECK(a <= (int64_t)rtc_clock_error_us(&c, t) + 1, "error %lld us within the bound %u",
-              (long long)err, rtc_clock_error_us(&c, t));
-        if (!tick) {
-            unsigned ms = 1000 - (unsigned)(rtc_clock_utc_us(&c, t) % 1000000) / 1000;
-            if (ms < 100) ms += 1000;
-            next_read = (double)t + ms * 1000.0;
-        }
-    }
-    return worst;
-}
-
-static void test_rtc_clock(void) {
-    static const double ppm[] = {0, 40, -40, 7.3};
-    for (int i = 0; i < 4; i++) {
-        for (double phase = 0; phase < 1e6; phase += 99991) {
-            const int64_t worst = simulate_rtc(ppm[i], phase, 2 * 3600, 20);
-            CHECK(worst < 5000, "%+.1f ppm, phase %.0f: off by %lld us", ppm[i], phase,
-                  (long long)worst);
-        }
-    }
-
-    const uint32_t s = 1797148800;
-    rtc_clock c = {0};
-    rtc_clock_set(&c, 5000000, 5003000, s);
-    CHECK(c.valid && rtc_clock_utc_us(&c, 5001500) == s * 1000000ull, "set: start of the second");
-    CHECK(rtc_clock_error_us(&c, 5003000) == 1500, "set: error bound");
-    CHECK(rtc_clock_error_us(&c, 5003000 + 3600000000u) == 1500 + 180001, "bound grows, no reads");
-    // One wrong read is ignored, a lasting change is followed.
-    const uint64_t before = rtc_clock_utc_us(&c, 6500000);
-    rtc_clock_read(&c, 6500000, 6502000, s + 500);
-    CHECK(rtc_clock_utc_us(&c, 6500000) == before, "single wrong read ignored");
-    rtc_clock_read(&c, 6500000, 6502000, s + 1);
-    rtc_clock_read(&c, 7500000, 7502000, s + 500);
-    rtc_clock_read(&c, 7600000, 7602000, s + 500);
-    CHECK(rtc_clock_utc_us(&c, 7600000) / 1000000 == s + 2, "wrong reads are counted in a row");
-    rtc_clock_read(&c, 7700000, 7702000, s + 500);
-    CHECK(rtc_clock_utc_us(&c, 7702000) / 1000000 == s + 500, "lasting change followed");
-    CHECK(rtc_clock_error_us(&c, 7702000) > 400000, "and the fraction is unknown again");
-    printf("rtc clock: ok\n");
-}
-
 int main(void) {
     test_rollback();
     test_http();
@@ -569,8 +431,6 @@ int main(void) {
     test_rtc();
     test_sha256();
     test_ntp();
-    test_ntp_server();
-    test_rtc_clock();
     test_tz();
     test_civil_roundtrip();
     if (failures) {

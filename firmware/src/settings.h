@@ -26,7 +26,7 @@ typedef struct {
     uint8_t brightness_fixed;  // 0..7 or BRIGHTNESS_AUTO
     uint8_t brightness_step;   // 10..200: ADC counts per level in auto mode (stock 50)
     uint8_t show_seconds;      // 0 / 1
-    uint8_t ntp_server;        // 0 / 1 (0 in records from before this setting)
+    uint8_t reserved;
     char tz_name[TZ_NAME_MAX];     // zone from the list (tz_zones.h) or "custom"
     char tz_posix[TZ_POSIX_MAX];   // POSIX TZ rule, see tz.h
 } settings_t;

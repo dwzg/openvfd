@@ -9,7 +9,6 @@
 #include "osapi.h"
 #endif
 
-#define REG_SYNC    0x07
 #define REG_FLAG    0x0E
 #define FLAG_VLF    (1u << 1)
 
@@ -54,22 +53,18 @@ void ICACHE_FLASH_ATTR rtc_encode(uint32_t utc, uint8_t r[RTC_TIME_REGS]) {
 #ifndef HOST_TEST
 void ICACHE_FLASH_ATTR rtc_init(void) { i2c_init(); }
 
-rtc_status ICACHE_FLASH_ATTR rtc_read(uint32_t *utc, uint32_t *last_sync) {
+rtc_status ICACHE_FLASH_ATTR rtc_read(uint32_t *utc) {
     uint8_t r[16];   // 0x00..0x0F in one transfer: time and flags are consistent
     if (!i2c_read_reg(RTC_ADDR, 0x00, r, sizeof(r))) return RTC_NO_ANSWER;
     if (r[REG_FLAG] & FLAG_VLF) return RTC_INVALID;
-    const uint8_t *s = r + REG_SYNC;
-    *last_sync = (uint32_t)s[0] << 24 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 8 | s[3];
     return rtc_decode(r, utc) ? RTC_OK : RTC_INVALID;
 }
 
 bool ICACHE_FLASH_ATTR rtc_write(uint32_t utc) {
-    uint8_t r[RTC_TIME_REGS + 4];
+    uint8_t r[RTC_TIME_REGS];
     rtc_encode(utc, r);
-    for (int i = 0; i < 4; i++) r[REG_SYNC + i] = (uint8_t)(utc >> (24 - 8 * i));
     // Extension 0x0D: TEST must be 0; keep the other bits. Flags 0x0E: clear VLF and all
-    // event flags. Control 0x0F: CSEL = 01 (2 s compensation, the default), no interrupts, so
-    // the alarm registers are plain memory.
+    // event flags. Control 0x0F: CSEL = 01 (2 s compensation, the default), no interrupts.
     uint8_t ext;
     if (!i2c_read_reg(RTC_ADDR, 0x0D, &ext, 1)) return false;
     const uint8_t ctrl_regs[3] = {(uint8_t)(ext & 0x7F), 0x00, 0x40};

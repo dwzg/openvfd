@@ -6,7 +6,6 @@ RX-8025T RTC), replacing the vendor firmware.
 - Time from NTP, any time zone with its daylight saving rule (default Europe/Berlin)
 - Battery-backed RTC as the only time source, set from NTP every hour: correct time at power-up
   and without a network
-- Optional NTP server for the home network, also during an internet outage
 - Night mode (tube off, a key press shows the time), brightness from the light sensor
 - Configuration page at `http://openvfd/`
 - WPA2-only WiFi; credentials are compiled in, never written to the SDK's WiFi config sector

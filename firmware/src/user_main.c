@@ -18,7 +18,7 @@
 #include "gpio.h"
 #include "httpd.h"
 #include "net.h"
-#include "ntpd.h"
+#include "ntp.h"
 #include "ota.h"
 #include "policy.h"
 #include "pt6315.h"
@@ -56,6 +56,7 @@ void ICACHE_FLASH_ATTR user_pre_init(void) {
 }
 
 #define FRAME_MS        50
+#define RTC_LOST_FRAMES 40      // RTC without a valid time for 2 s: stop showing one
 
 static os_timer_t frame_timer, key_timer;
 static face_frame frame;
@@ -112,17 +113,21 @@ static void ICACHE_FLASH_ATTR apply_policy(void) {
     if (on != tube_on) set_tube(on);
 }
 
-// Redraw when the second changes.
+// Reads the RTC every frame, redraws when its second changes.
 static void ICACHE_FLASH_ATTR render(void) {
-    uint64_t now;
-    if (!timesync_now(&now)) {   // no time yet: numerals, dot blinking at 1 Hz
+    static uint32_t failed;
+    uint32_t utc;
+    if (rtc_read(&utc) == RTC_OK && utc >= UTC_FLOOR) {
+        failed = 0;
+    } else {
+        if (shown_utc != 0 && ++failed < RTC_LOST_FRAMES) return;
+        shown_utc = 0;   // no valid time: numerals, dot blinking at 1 Hz
         face_clear(frame);
         face_numerals(frame);
         face_dot(frame, (system_get_time() / 500000) & 1);
         pt6315_write(frame);
         return;
     }
-    const uint32_t utc = (uint32_t)(now / 1000000u);
     if (utc == shown_utc && !redraw) return;
     if (utc + 1 == shown_utc) return;   // corrected back a little: hold, do not step back
     redraw = false;
@@ -166,7 +171,6 @@ static void ICACHE_FLASH_ATTR frame_tick(void *arg) {
     tick++;
     if (tick % (1000 / FRAME_MS) == 0) check_trial();
     if (tick % (200 / FRAME_MS) == 0) update_brightness();
-    timesync_tick();
     render();
     apply_policy();
 }
@@ -198,7 +202,6 @@ void ICACHE_FLASH_ATTR app_get_status(app_status *st) {
 void ICACHE_FLASH_ATTR app_settings_changed(void) {
     redraw = true;          // seconds hand, night window: next frame
     update_brightness();    // fixed level or new step: now
-    ntpd_apply();
 }
 
 // Every 10 ms. A press counts after 4 samples pressed following 4 released (debounce).
@@ -224,7 +227,14 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
     pt6315_init(7);
 
     rtc_init();
-    timesync_init();
+    uint32_t rtc_utc = 0;
+    const rtc_status rs = rtc_read(&rtc_utc);
+    if (rs == RTC_OK) {
+        os_printf("rtc: %u s since 1970 UTC%s\n", rtc_utc,
+                  rtc_utc < UTC_FLOOR ? " (before 2026, ignored)" : "");
+    } else {
+        os_printf("rtc: %s\n", rs == RTC_INVALID ? "time invalid (VLF or bad registers)" : "no answer");
+    }
     settings_load();
     os_printf("settings: night %02u-%02u, wake %u s, brightness %s, step %u, seconds hand %s, "
               "zone %s (%s)\n",
@@ -243,7 +253,6 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
 
     ota_init();   // the tube comes on with the first frame tick, unless it is night
     httpd_init();
-    ntpd_apply();
 }
 
 void ICACHE_FLASH_ATTR user_init(void) {

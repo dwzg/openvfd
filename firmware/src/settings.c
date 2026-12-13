@@ -36,7 +36,7 @@ void ICACHE_FLASH_ATTR settings_defaults(settings_t *s) {
     s->brightness_fixed = BRIGHTNESS_AUTO;
     s->brightness_step = BRIGHTNESS_STEP;
     s->show_seconds = 1;
-    s->ntp_server = 0;
+    s->reserved = 0;
     str_copy(s->tz_name, TZ_DEFAULT_NAME, sizeof(s->tz_name));
     str_copy(s->tz_posix, TZ_DEFAULT_POSIX, sizeof(s->tz_posix));
 }
@@ -46,7 +46,6 @@ bool ICACHE_FLASH_ATTR settings_valid(const settings_t *s) {
            s->night_wake_s <= 600 &&
            (s->brightness_fixed <= 7 || s->brightness_fixed == BRIGHTNESS_AUTO) &&
            s->brightness_step >= 10 && s->brightness_step <= 200 && s->show_seconds <= 1 &&
-           s->ntp_server <= 1 &&
            str_ok(s->tz_name, sizeof(s->tz_name)) && str_ok(s->tz_posix, sizeof(s->tz_posix)) &&
            tz_parse(s->tz_posix, &(tz_rule){0});
 }

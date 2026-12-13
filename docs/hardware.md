@@ -101,9 +101,6 @@ Registers 0x00–0x06 hold seconds to year in BCD (weekday one-hot, bit 0 = Sund
 0x0E bit 1 (VLF) marks the time invalid after the oscillator stopped. Writing the time restarts
 the RTC's sub-second counter, so a write at a second boundary keeps the RTC in phase.
 
-Registers 0x07–0x0A (one RAM byte, and the alarm while it is off) are free for other data; the
-firmware keeps the time of the last NTP sync there.
-
 ## Light sensor
 
 The LDR is read on the ADC (0–1023); higher means brighter, about 80–480 indoors. The stock
