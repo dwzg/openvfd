@@ -166,8 +166,12 @@ static void ICACHE_FLASH_ATTR page(bool saved) {
     }
     p += os_sprintf(p, "</header>%s", saved ? "<div class=ok>Settings saved</div>" : "");
 
-    char uptime[24];
+    char uptime[24], sync[32] = "none yet";
     format_uptime(uptime, st.uptime_s);
+    if (st.synced) {
+        format_uptime(sync, st.sync_age_s);
+        os_strcpy(sync + os_strlen(sync), " ago");
+    }
     const char *tube = !st.tube_on ? (st.night ? "off · night" : "off")
                                    : (st.waking ? "on · Key1 at night" : "on");
     p += os_sprintf(p,
@@ -175,9 +179,10 @@ static void ICACHE_FLASH_ATTR page(bool saved) {
                     "<dt>Tube<dd>%s"
                     "<dt>Brightness<dd>level %u of 7 · sensor %u"
                     "<dt>WiFi signal<dd>%d dBm%s"
+                    "<dt>Last time sync<dd>%s"
                     "<dt>Uptime<dd>%s"
                     "<dt>Free memory<dd>%u bytes</dl></section>",
-                    tube, st.brightness, st.light, rssi, signal_word(rssi), uptime,
+                    tube, st.brightness, st.light, rssi, signal_word(rssi), sync, uptime,
                     system_get_free_heap_size());
 
     p += os_sprintf(p, "<section class=card><h2>Settings</h2><form method=post action=/>"

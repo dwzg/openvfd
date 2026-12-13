@@ -2,26 +2,11 @@
 #include "ets_sys.h"
 #include "osapi.h"
 #include "user_interface.h"
-#include "sntp.h"
 
 #include "secrets.h"
-
-#ifndef NTP_SERVER
-#define NTP_SERVER "pool.ntp.org"
-#endif
+#include "timesync.h"
 
 static bool has_ip;
-static bool sntp_started;
-static char ntp_server[] = NTP_SERVER;   // the SDK keeps the pointer, so it must be static
-
-static void ICACHE_FLASH_ATTR start_sntp(void) {
-    if (sntp_started) return;
-    sntp_setservername(0, ntp_server);
-    sntp_set_timezone(0);                 // UTC; local time is computed in tz.c
-    sntp_init();
-    sntp_started = true;
-    os_printf("sntp: started, server %s\n", ntp_server);
-}
 
 static void ICACHE_FLASH_ATTR on_wifi_event(System_Event_t *e) {
     switch (e->event) {
@@ -40,7 +25,7 @@ static void ICACHE_FLASH_ATTR on_wifi_event(System_Event_t *e) {
             has_ip = true;
             os_printf("wifi: ip " IPSTR ", gateway " IPSTR "\n", IP2STR(&e->event_info.got_ip.ip),
                       IP2STR(&e->event_info.got_ip.gw));
-            start_sntp();
+            timesync_online();
             break;
         default:
             break;
@@ -64,13 +49,3 @@ void ICACHE_FLASH_ATTR net_init(void) {
 }
 
 bool ICACHE_FLASH_ATTR net_has_ip(void) { return has_ip; }
-
-uint32_t ICACHE_FLASH_ATTR net_utc(void) {
-    if (!sntp_started) return 0;
-    // Until the first answer the SDK prints "please start sntp first !" on every call; mute it.
-    const uint8 print = system_get_os_print();
-    system_set_os_print(0);
-    const uint32_t t = sntp_get_current_timestamp();
-    system_set_os_print(print);
-    return t;
-}

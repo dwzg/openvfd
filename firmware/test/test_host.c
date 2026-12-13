@@ -7,6 +7,7 @@
 #include "../src/tz_zones.h"   // TZ_ZONE_COUNT (the table itself is in tz_zones.c)
 
 #include "../src/http_util.h"
+#include "../src/ntp.h"
 #include "../src/policy.h"
 #include "../src/rollback.h"
 #include "../src/settings.h"
@@ -350,6 +351,78 @@ static void test_rollback(void) {
     printf("rollback: ok\n");
 }
 
+static void put32(uint8_t *p, uint32_t v) {
+    for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (24 - 8 * i));
+}
+
+// Answer of a server that received at `rx` and sent at `tx` (microseconds since 1970).
+static void ntp_answer(uint8_t p[NTP_PACKET_LEN], const uint8_t *cookie, uint64_t rx, uint64_t tx) {
+    memset(p, 0, NTP_PACKET_LEN);
+    p[0] = 4 << 3 | 4;
+    p[1] = 2;
+    memcpy(p + 24, cookie, NTP_COOKIE_LEN);
+    const uint64_t t[2] = {rx, tx};
+    for (int i = 0; i < 2; i++) {
+        put32(p + 32 + 8 * i, (uint32_t)(t[i] / 1000000 + 2208988800u));
+        put32(p + 36 + 8 * i, (uint32_t)((((t[i] % 1000000) << 32) + 999999) / 1000000));
+    }
+}
+
+static void test_ntp(void) {
+    const uint8_t cookie[NTP_COOKIE_LEN] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint8_t p[NTP_PACKET_LEN + 4];
+    uint64_t utc;
+    uint32_t rtt;
+
+    ntp_request(p, cookie);
+    CHECK(p[0] == 0x23 && memcmp(p + 40, cookie, 8) == 0, "request header and cookie");
+    for (int i = 1; i < 40; i++) CHECK(p[i] == 0, "request byte %d is 0", i);
+
+    // 30 ms there, 2 ms in the server, 30 ms back. Also across the NTP era change in 2036.
+    const uint64_t starts[] = {1797148800000000u, 1797148800999999u, 2085978495990000u,
+                               2085978496500000u, 4102444800123456u};
+    for (unsigned i = 0; i < sizeof(starts) / sizeof(starts[0]); i++) {
+        const uint64_t t = starts[i];
+        ntp_answer(p, cookie, t + 30000, t + 32000);
+        CHECK(ntp_parse(p, 48, cookie, 5000000, 5062000, &utc, &rtt), "answer %u accepted", i);
+        CHECK(utc == t + 62000 && rtt == 60000, "answer %u: utc off by %lld us, rtt %u", i,
+              (long long)(utc - (t + 62000)), rtt);
+    }
+
+    const uint64_t t = starts[0];
+#define REJECT(what, change)                                                                  \
+    do {                                                                                      \
+        ntp_answer(p, cookie, t, t);                                                          \
+        change;                                                                               \
+        CHECK(!ntp_parse(p, 48, cookie, 0, 60000, &utc, &rtt), "rejected: " what);            \
+    } while (0)
+    REJECT("client mode", p[0] = 0x23);
+    REJECT("unsynchronized server", p[0] |= 0xC0);
+    REJECT("kiss of death", p[1] = 0);
+    REJECT("stratum 16", p[1] = 16);
+    REJECT("wrong cookie", p[31] ^= 1);
+    REJECT("no transmit time", memset(p + 40, 0, 8));
+    REJECT("sent before received", ntp_answer(p, cookie, t + 1000, t));
+    REJECT("before 2026", ntp_answer(p, cookie, 1700000000000000u, 1700000000000000u));
+#undef REJECT
+    ntp_answer(p, cookie, t, t);
+    CHECK(!ntp_parse(p, 47, cookie, 0, 60000, &utc, &rtt), "rejected: short");
+    CHECK(ntp_parse(p, 48, cookie, 0, 1000000, &utc, &rtt), "1 s round trip accepted");
+    CHECK(!ntp_parse(p, 48, cookie, 0, 1000001, &utc, &rtt), "rejected: slower");
+    ntp_answer(p, cookie, t, t + 70000);
+    CHECK(ntp_parse(p, 48, cookie, 0, 60000, &utc, &rtt) && rtt == 0, "round trip never negative");
+
+    // 64-bit clock: 200 days in 50 ms steps through many wraps, then a small step back.
+    uint64_t mono = 0, real = 0;
+    for (uint32_t i = 0; i < 200u * 86400 * 20; i++) {
+        real += 50000;
+        mono = mono_extend(mono, (uint32_t)real);
+    }
+    CHECK(mono == real, "64-bit clock across wraps");
+    CHECK(mono_extend(mono, (uint32_t)(real - 3)) == mono, "step back: keeps the last value");
+    printf("ntp: ok\n");
+}
+
 int main(void) {
     test_rollback();
     test_http();
@@ -357,6 +430,7 @@ int main(void) {
     test_policy();
     test_rtc();
     test_sha256();
+    test_ntp();
     test_tz();
     test_civil_roundtrip();
     if (failures) {

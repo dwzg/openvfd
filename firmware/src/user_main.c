@@ -1,8 +1,9 @@
 // openVFD firmware, NONOS SDK.
 //
-// Time: SNTP over WiFi (WPA2 only); until it answers, the RX-8025T RTC, which holds UTC and is
-// set from SNTP (rtc.h). tz.c converts to local time with the configured POSIX TZ rule. Without any valid time the face shows
-// the numerals with the dot blinking.
+// Time: SNTP over WiFi (timesync.h). Before the first answer, and when the last one is too old,
+// the RX-8025T RTC, which holds UTC and is set from SNTP (rtc.h). tz.c converts to local time with
+// the configured POSIX TZ rule. Without any valid time the face shows the numerals with the dot
+// blinking.
 // Display: brightness follows the light sensor; the tube supply is off at night.
 // Key1: tube on/off by day, show the time for a while at night. Key2: seconds hand on/off.
 // Settings: configuration page (httpd.h), kept in flash (settings.h); defaults in config.h.
@@ -18,6 +19,7 @@
 #include "gpio.h"
 #include "httpd.h"
 #include "net.h"
+#include "ntp.h"
 #include "ota.h"
 #include "policy.h"
 #include "pt6315.h"
@@ -25,6 +27,7 @@
 #include "rtc.h"
 #include "settings.h"
 #include "supply.h"
+#include "timesync.h"
 #include "tz.h"
 
 // 1 MB flash, two OTA slots (512 KB + 512 KB map), Espressif bootloader v1.7 at 0x0.
@@ -60,14 +63,15 @@ static face_frame frame;
 static bool tube_on;
 static uint32_t last_pulses;
 static uint32_t shown_utc;
-static uint32_t uptime_ms;              // advanced by the frame timer
 static tube_policy policy;
 static uint8_t brightness = 7;
 static uint32_t adc_avg16;              // light sensor, exponential average, x16
 static bool redraw;
 
-#define UTC_FLOOR      1767225600u   // 2026-01-01: anything earlier is not a valid time
 #define RTC_RESYNC_S   (6 * 3600)    // write SNTP time to the RTC at most this often
+#define RTC_FRESH_S    60            // and only this soon after an SNTP answer
+#define RTC_PHASE_US   (2 * FRAME_MS * 1000)   // and this soon after the second boundary
+#define SNTP_STALE_S   (3 * 3600)    // SNTP answer older than this: the RTC is more accurate
 
 typedef enum { SRC_NONE, SRC_RTC, SRC_SNTP } time_source;
 static const char *const SRC_NAME[] = {"none", "rtc", "sntp"};
@@ -76,6 +80,9 @@ static time_source shown_src;
 static uint32_t rtc_written_utc;       // 0 = not written since boot
 static uint32_t rtc_probe_start_us;    // != 0: measuring when the RTC's next second starts
 static uint32_t rtc_probe_value;
+
+// For the tube policy; wraps after 49.7 days, which its comparisons allow for.
+static uint32_t ICACHE_FLASH_ATTR now_ms(void) { return (uint32_t)(mono_us() / 1000u); }
 
 static void ICACHE_FLASH_ATTR report(const local_time *lt) {
     supply_stats st;
@@ -114,13 +121,16 @@ static void ICACHE_FLASH_ATTR update_brightness(void) {
 }
 
 static void ICACHE_FLASH_ATTR apply_policy(void) {
-    tube_policy_update(&policy, policy.night, uptime_ms);
+    tube_policy_update(&policy, policy.night, now_ms());
     const bool on = tube_policy_on(&policy);
     if (on != tube_on) set_tube(on);
 }
 
-// Called on each new SNTP second, i.e. within one frame tick (50 ms) of the second boundary.
-static void ICACHE_FLASH_ATTR rtc_sync(uint32_t utc) {
+// Called on each new SNTP second. Writes only shortly after an answer, so the drift of the
+// ESP8266 during a WiFi outage never reaches the RTC, and only at a second boundary, because the
+// write restarts the RTC's second.
+static void ICACHE_FLASH_ATTR rtc_sync(uint32_t utc, uint32_t frac_us) {
+    if (timesync_age_s() > RTC_FRESH_S || frac_us > RTC_PHASE_US) return;
     if (rtc_written_utc != 0 && utc - rtc_written_utc < RTC_RESYNC_S) return;
     uint32_t before = 0;
     const rtc_status st = rtc_read(&before);
@@ -152,16 +162,26 @@ static void ICACHE_FLASH_ATTR rtc_probe(void) {
     }
 }
 
-// Redraw when the second changes. SNTP first; until it answers, the RTC.
+// SNTP while the last answer is recent, else the RTC, else SNTP time of any age.
+static time_source ICACHE_FLASH_ATTR current_time(uint32_t *utc, uint32_t *frac_us) {
+    uint64_t now = 0;
+    const bool synced = timesync_utc_us(&now);
+    if (!synced || timesync_age_s() >= SNTP_STALE_S) {
+        *frac_us = 0;   // not known
+        if (rtc_read(utc) == RTC_OK && *utc >= UTC_FLOOR) return SRC_RTC;
+        if (!synced) return SRC_NONE;
+    }
+    *utc = (uint32_t)(now / 1000000u);
+    *frac_us = (uint32_t)(now % 1000000u);
+    return SRC_SNTP;
+}
+
+// Redraw when the second changes.
 static void ICACHE_FLASH_ATTR render(void) {
     if (rtc_probe_start_us) rtc_probe();
 
-    time_source src = SRC_SNTP;
-    uint32_t utc = net_utc();
-    if (utc < UTC_FLOOR) {
-        src = SRC_RTC;
-        if (rtc_read(&utc) != RTC_OK || utc < UTC_FLOOR) src = SRC_NONE;
-    }
+    uint32_t utc, frac_us;
+    const time_source src = current_time(&utc, &frac_us);
     if (src == SRC_NONE) {   // no time yet: numerals, dot blinking at 1 Hz
         face_clear(frame);
         face_numerals(frame);
@@ -170,11 +190,12 @@ static void ICACHE_FLASH_ATTR render(void) {
         return;
     }
     if (utc == shown_utc && src == shown_src && !redraw) return;
+    if (utc + 1 == shown_utc) return;   // corrected back a little: hold, do not step back
     redraw = false;
     const bool first = shown_src != src;
     shown_utc = utc;
     shown_src = src;
-    if (src == SRC_SNTP) rtc_sync(utc);
+    if (src == SRC_SNTP) rtc_sync(utc, frac_us);
 
     local_time lt;
     tz_local(utc, &settings_tz, &lt);
@@ -184,7 +205,7 @@ static void ICACHE_FLASH_ATTR render(void) {
     const bool night = night_window(lt.hour, settings.night_off_hour, settings.night_on_hour);
     if (night != policy.night) {
         os_printf("night %s\n", night ? "starts: tube off" : "ends: tube on");
-        tube_policy_update(&policy, night, uptime_ms);
+        tube_policy_update(&policy, night, now_ms());
     }
 
     if (first) {
@@ -195,34 +216,35 @@ static void ICACHE_FLASH_ATTR render(void) {
     }
 }
 
-// Every 50 ms. The tube decision follows the time evaluation, so a start at night never
-// switches the tube on, not even briefly.
 // After an OTA update: confirm once healthy, restart if it does not get there (rollback.h).
 static void ICACHE_FLASH_ATTR check_trial(void) {
     if (!rollback_trial_active()) return;
 #ifndef TEST_FAULT_NOCONFIRM
-    if (net_has_ip() && uptime_ms >= ROLLBACK_HEALTHY_MS) {
+    if (net_has_ip() && uptime_s() >= ROLLBACK_HEALTHY_MS / 1000) {
         rollback_confirm();
         return;
     }
 #endif
-    if (uptime_ms >= ROLLBACK_GIVE_UP_MS) {
-        os_printf("rollback: not healthy after %u s, restarting\n", uptime_ms / 1000);
+    if (uptime_s() >= ROLLBACK_GIVE_UP_MS / 1000) {
+        os_printf("rollback: not healthy after %u s, restarting\n", uptime_s());
         system_restart();
     }
 }
 
+// Every 50 ms. The tube decision follows the time evaluation, so a start at night never
+// switches the tube on, not even briefly.
 static void ICACHE_FLASH_ATTR frame_tick(void *arg) {
     (void)arg;
-    uptime_ms += FRAME_MS;
-    if (uptime_ms % 1000 == 0) check_trial();
-    if (uptime_ms % 200 == 0) update_brightness();
+    static uint32_t tick;   // counts by 1, so the checks below survive its wrap
+    tick++;
+    if (tick % (1000 / FRAME_MS) == 0) check_trial();
+    if (tick % (200 / FRAME_MS) == 0) update_brightness();
     render();
     apply_policy();
 }
 
 static void ICACHE_FLASH_ATTR on_key1(void) {
-    tube_policy_key(&policy, uptime_ms, settings.night_wake_s * 1000u);
+    tube_policy_key(&policy, now_ms(), settings.night_wake_s * 1000u);
     if (policy.night) os_printf("key1: %s\n", policy.waking ? "show time" : "back to night");
     apply_policy();
 }
@@ -243,7 +265,10 @@ void ICACHE_FLASH_ATTR app_get_status(app_status *st) {
     st->waking = policy.waking;
     st->brightness = brightness;
     st->light = adc_avg16 / 16;
-    st->uptime_s = uptime_ms / 1000;
+    st->uptime_s = uptime_s();
+    uint64_t now;
+    st->synced = timesync_utc_us(&now);
+    st->sync_age_s = timesync_age_s();
 }
 
 void ICACHE_FLASH_ATTR app_settings_changed(void) {

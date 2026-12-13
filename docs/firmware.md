@@ -2,7 +2,7 @@
 
 ## Structure
 
-ESP8266 NONOS SDK 3.0.6 with a plain Makefile. The SDK provides WiFi, lwIP, SNTP and the
+ESP8266 NONOS SDK 3.0.6 with a plain Makefile. The SDK provides WiFi, lwIP and the
 bootloader; GPIO, PT6315, I²C, RTC and the tube supply PWM are register-level drivers.
 
 | File | Purpose |
@@ -14,21 +14,31 @@ bootloader; GPIO, PT6315, I²C, RTC and the tube supply PWM are register-level d
 | `policy.c` | night window, brightness hysteresis, tube on/off decision |
 | `supply.c` | tube supply PWM and on/off sequence |
 | `pt6315.c`, `face.c` | VFD driver, clock face rendering |
-| `net.c` | WiFi station and SNTP |
+| `net.c` | WiFi station |
+| `timesync.c`, `ntp.c` | SNTP client; packets and time arithmetic |
 | `tz.c`, `tz_zones.c` | UTC to local time from a POSIX TZ rule; list of named zones |
 | `i2c.c`, `rtc.c` | RX-8025T |
 | `ota.c`, `sha256.c` | signed over-the-air updates |
 | `rollback.c` | trial start after an update, switch back on failure |
 
-Code without hardware access (time zones, RTC register conversion, SHA-256/HMAC, settings
-records, request parsing, display policy, rollback decisions) also builds on the host.
-`make test` runs it against vectors generated with Python's standard library.
+Code without hardware access (time zones, SNTP packets, RTC register conversion, SHA-256/HMAC,
+settings records, request parsing, display policy, rollback decisions) also builds on the host.
+`make test` runs it against vectors generated with Python's standard library; GitHub Actions
+does the same on every push.
 
 ## Time
 
-SNTP provides UTC; until it answers, the RTC does. The RTC holds UTC and is set from SNTP at
-the first sync and every 6 hours, at the second boundary. Without a valid time the face shows
-only the numerals and a blinking dot.
+SNTP provides UTC, with one request per hour to `pool.ntp.org` (or `NTP_SERVER` in
+`secrets.h`). An answer sets the clock including the fraction of the second, corrected by half
+the round trip; answers that took more than 1 s are ignored. Without an answer the clock tries
+again after 5 s, doubling up to 5 minutes. The SDK's own SNTP client is not used: it drops the
+fraction, which makes it up to 1 s late, and does not tell how old its time is.
+
+The RTC provides the time until the first answer, and again when the last answer is more than
+3 hours old. It holds UTC and is set from SNTP at the first sync and then at most every 6 hours,
+only within a minute after an answer and at the second boundary. During a WiFi outage the drift
+of the ESP8266 therefore never reaches the RTC. Without a valid time the face shows only the
+numerals and a blinking dot.
 
 Local time comes from a POSIX TZ rule such as `CET-1CEST,M3.5.0,M10.5.0/3` (Europe/Berlin, the
 default). The configuration page offers 79 named zones and a field for any other rule. The
@@ -51,9 +61,9 @@ sensor (averaged over 1.6 s, level = `adc / 50` by default, with hysteresis), or
 
 ## Configuration page
 
-`http://openvfd/` shows the time and its source, tube state, brightness, WiFi signal, firmware
-slot and uptime, and holds the settings: time zone, night hours, wake duration, brightness,
-sensor curve, seconds hand. Defaults come from `config.h`.
+`http://openvfd/` shows the time and its source, tube state, brightness, WiFi signal, last time
+sync, firmware slot and uptime, and holds the settings: time zone, night hours, wake duration,
+brightness, sensor curve, seconds hand. Defaults come from `config.h`.
 
 Settings are stored in two flash sectors (0xF9000, 0xFA000), written alternately with a
 sequence number and CRC-32; a power cut while saving keeps the previous values.
