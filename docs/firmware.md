@@ -15,30 +15,38 @@ bootloader; GPIO, PT6315, I²C, RTC and the tube supply PWM are register-level d
 | `supply.c` | tube supply PWM and on/off sequence |
 | `pt6315.c`, `face.c` | VFD driver, clock face rendering |
 | `net.c` | WiFi station |
-| `timesync.c`, `ntp.c` | SNTP client; packets and time arithmetic |
+| `timesync.c`, `rtc_clock.c` | NTP client, setting and reading the RTC; fraction of the second |
+| `ntpd.c`, `ntp.c` | NTP server; packets and time arithmetic |
 | `tz.c`, `tz_zones.c` | UTC to local time from a POSIX TZ rule; list of named zones |
 | `i2c.c`, `rtc.c` | RX-8025T |
 | `ota.c`, `sha256.c` | signed over-the-air updates |
 | `rollback.c` | trial start after an update, switch back on failure |
 
-Code without hardware access (time zones, SNTP packets, RTC register conversion, SHA-256/HMAC,
-settings records, request parsing, display policy, rollback decisions) also builds on the host.
-`make test` runs it against vectors generated with Python's standard library; GitHub Actions
-does the same on every push.
+Code without hardware access (time zones, NTP packets, RTC register conversion and
+interpolation, SHA-256/HMAC, settings records, request parsing, display policy, rollback
+decisions) also builds on the host. `make test` runs it against vectors generated with
+Python's standard library; GitHub Actions does the same on every push.
 
 ## Time
 
-SNTP provides UTC, with one request per hour to `pool.ntp.org` (or `NTP_SERVER` in
-`secrets.h`). An answer sets the clock including the fraction of the second, corrected by half
-the round trip; answers that took more than 1 s are ignored. Without an answer the clock tries
-again after 5 s, doubling up to 5 minutes. The SDK's own SNTP client is not used: it drops the
-fraction, which makes it up to 1 s late, and does not tell how old its time is.
+The RTC is the clock's only time source. It holds UTC and is set from NTP once an hour. Display
+and NTP server read only the RTC, so the time is right at power-up and stays right without a
+network (RX-8025T: ±3.8 ppm, about 0.3 s per day, plus aging).
 
-The RTC provides the time until the first answer, and again when the last answer is more than
-3 hours old. It holds UTC and is set from SNTP at the first sync and then at most every 6 hours,
-only within a minute after an answer and at the second boundary. During a WiFi outage the drift
-of the ESP8266 therefore never reaches the RTC. Without a valid time the face shows only the
-numerals and a blinking dot.
+The RTC tells only whole seconds. `rtc_clock.c` adds the fraction: it reads the RTC once a second
+close to the expected second boundary, which narrows down where that boundary lies on the
+ESP8266's microsecond counter, and interpolates in between. A few seconds after the start this is
+known to a few milliseconds.
+
+`timesync.c` asks `pool.ntp.org` (or `NTP_SERVER` in `secrets.h`) once an hour. The answer,
+corrected by half the round trip, is written to the RTC at the start of the next second, because
+a write restarts the RTC's second. Answers that took more than 1 s are ignored. Without an answer
+the clock tries again after 5 s, doubling up to 5 minutes. The SDK's own SNTP client is not used:
+it drops the fraction of the second.
+
+The second of the last sync is stored in unused RTC registers and survives a power cut. If the
+RTC does not answer, the time goes on from the last sync with the ESP8266's counter. Without a
+valid time the face shows only the numerals and a blinking dot.
 
 Local time comes from a POSIX TZ rule such as `CET-1CEST,M3.5.0,M10.5.0/3` (Europe/Berlin, the
 default). The configuration page offers 79 named zones and a field for any other rule. The
@@ -47,6 +55,24 @@ each zone file); `make test` checks each of them against Python's `zoneinfo` for
 After a tz database update with rule changes:
 
     python3 -I test/gen_tz_zones.py header > src/tz_zones.h
+
+### NTP server
+
+Off by default; switched on the configuration page. The clock then answers NTP clients on UDP
+port 123, also without an internet connection, for example for devices without their own RTC:
+
+| State | Stratum | Error bound (root dispersion) |
+|---|---|---|
+| synced in the last 3 hours | upstream + 1 | upstream's, plus 10 ppm since the sync |
+| older sync, or restarted since | 10 | the same; after a restart plus 0.5 s |
+| no sync known, or bound over 16 s (about 18 days) | not synchronized | — |
+
+Clients use the bound to drop the clock during a long outage; chrony, for example, stops at 3 s
+by default. Measured over WiFi, the clock was 3 to 6 ms off a PC synchronized over the internet,
+also after a restart without NTP; single answers can be 100 ms off when WiFi delays a packet.
+
+The answers are not authenticated, so this is for the home network only. They are as long as the
+request, so the clock is no amplifier.
 
 ## Display and buttons
 
@@ -61,9 +87,9 @@ sensor (averaged over 1.6 s, level = `adc / 50` by default, with hysteresis), or
 
 ## Configuration page
 
-`http://openvfd/` shows the time and its source, tube state, brightness, WiFi signal, last time
+`http://openvfd/` shows the time, tube state, brightness, WiFi signal, last time
 sync, firmware slot and uptime, and holds the settings: time zone, night hours, wake duration,
-brightness, sensor curve, seconds hand. Defaults come from `config.h`.
+brightness, sensor curve, seconds hand, NTP server. Defaults come from `config.h`.
 
 Settings are stored in two flash sectors (0xF9000, 0xFA000), written alternately with a
 sequence number and CRC-32; a power cut while saving keeps the previous values.

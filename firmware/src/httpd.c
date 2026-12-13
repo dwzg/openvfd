@@ -10,6 +10,7 @@
 #include "config.h"
 #include "http_util.h"
 #include "settings.h"
+#include "timesync.h"
 #include "tz.h"
 #include "tz_zones_api.h"
 
@@ -158,19 +159,23 @@ static void ICACHE_FLASH_ATTR page(bool saved) {
         tz_local(st.utc, &settings_tz, &lt);
         p += os_sprintf(p,
                         "<div class=clock>%02d:%02d</div><div class=date>%s %04d-%02d-%02d · %s"
-                        " · from %s</div>",
-                        lt.hour, lt.minute, WDAY[lt.wday], lt.year, lt.month, lt.day, lt.abbr,
-                        st.source);
+                        "</div>",
+                        lt.hour, lt.minute, WDAY[lt.wday], lt.year, lt.month, lt.day, lt.abbr);
     } else {
         p += os_sprintf(p, "<div class=clock>--:--</div><div class=date>no valid time yet</div>");
     }
     p += os_sprintf(p, "</header>%s", saved ? "<div class=ok>Settings saved</div>" : "");
 
-    char uptime[24], sync[32] = "none yet";
+    char uptime[24], sync[64] = "unknown";
     format_uptime(uptime, st.uptime_s);
-    if (st.synced) {
-        format_uptime(sync, st.sync_age_s);
-        os_strcpy(sync + os_strlen(sync), " ago");
+    sync_info si;
+    timesync_info(&si);
+    if (si.source.last_sync && st.utc) {
+        const uint32_t last = si.source.last_sync;
+        format_uptime(sync, st.utc > last ? st.utc - last : 0);
+        char *e = sync + os_strlen(sync);
+        e += os_sprintf(e, " ago");
+        if (si.corrected) os_sprintf(e, " (corrected by %d ms)", si.correction_us / 1000);
     }
     const char *tube = !st.tube_on ? (st.night ? "off · night" : "off")
                                    : (st.waking ? "on · Key1 at night" : "on");
@@ -228,10 +233,12 @@ static void ICACHE_FLASH_ATTR page(bool saved) {
                     "<input id=k type=number name=step min=10 max=200 value=%u></div>"
                     "<p class=hint>Automatic: level = light sensor ÷ this value, at most 7. "
                     "Lower is brighter; the original firmware used 50.</p></fieldset>"
+                    "<fieldset><legend>Network</legend><div class=row><label for=n>NTP server"
+                    "</label><input id=n type=checkbox name=ntp value=1%s></div></fieldset>"
                     "<button>Save</button></form></section>"
                     "<footer>firmware slot %u · <a href=https://github.com/dwzg/openvfd>source"
                     "</a></footer></main>",
-                    s->brightness_step, slot);
+                    s->brightness_step, s->ntp_server ? " checked" : "", slot);
     tx_len = (uint32_t)(p - tx);
 }
 
@@ -275,15 +282,17 @@ static void ICACHE_FLASH_ATTR handle_post(const char *body, uint32_t len) {
     n.brightness_fixed = br == 8 ? BRIGHTNESS_AUTO : (uint8_t)br;
     n.brightness_step = (uint8_t)step;
     n.show_seconds = http_form_str(body, len, "sec", sec, sizeof(sec)) ? 1 : 0;
+    n.ntp_server = http_form_str(body, len, "ntp", sec, sizeof(sec)) ? 1 : 0;
     settings = n;
     const bool ok = settings_save();
     app_settings_changed();
     char bright[10] = "auto";
     if (n.brightness_fixed != BRIGHTNESS_AUTO) os_sprintf(bright, "fixed %u", n.brightness_fixed);
     os_printf("httpd: settings %s: night %02u-%02u, wake %u s, brightness %s, step %u, seconds %u, "
-              "zone %s (%s)\n",
+              "ntp server %u, zone %s (%s)\n",
               ok ? "saved" : "applied, SAVE FAILED", n.night_off_hour, n.night_on_hour,
-              n.night_wake_s, bright, n.brightness_step, n.show_seconds, n.tz_name, n.tz_posix);
+              n.night_wake_s, bright, n.brightness_step, n.show_seconds, n.ntp_server, n.tz_name,
+              n.tz_posix);
     if (ok) {
         simple("303 See Other", "Location: /?saved\r\n", "Saved.");
     } else {

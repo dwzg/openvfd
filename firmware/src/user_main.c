@@ -1,9 +1,8 @@
 // openVFD firmware, NONOS SDK.
 //
-// Time: SNTP over WiFi (timesync.h). Before the first answer, and when the last one is too old,
-// the RX-8025T RTC, which holds UTC and is set from SNTP (rtc.h). tz.c converts to local time with
-// the configured POSIX TZ rule. Without any valid time the face shows the numerals with the dot
-// blinking.
+// Time: the RX-8025T RTC, which holds UTC and is set from NTP once an hour (timesync.h). tz.c
+// converts to local time with the configured POSIX TZ rule. Without any valid time the face shows
+// the numerals with the dot blinking.
 // Display: brightness follows the light sensor; the tube supply is off at night.
 // Key1: tube on/off by day, show the time for a while at night. Key2: seconds hand on/off.
 // Settings: configuration page (httpd.h), kept in flash (settings.h); defaults in config.h.
@@ -19,7 +18,7 @@
 #include "gpio.h"
 #include "httpd.h"
 #include "net.h"
-#include "ntp.h"
+#include "ntpd.h"
 #include "ota.h"
 #include "policy.h"
 #include "pt6315.h"
@@ -68,19 +67,6 @@ static uint8_t brightness = 7;
 static uint32_t adc_avg16;              // light sensor, exponential average, x16
 static bool redraw;
 
-#define RTC_RESYNC_S   (6 * 3600)    // write SNTP time to the RTC at most this often
-#define RTC_FRESH_S    60            // and only this soon after an SNTP answer
-#define RTC_PHASE_US   (2 * FRAME_MS * 1000)   // and this soon after the second boundary
-#define SNTP_STALE_S   (3 * 3600)    // SNTP answer older than this: the RTC is more accurate
-
-typedef enum { SRC_NONE, SRC_RTC, SRC_SNTP } time_source;
-static const char *const SRC_NAME[] = {"none", "rtc", "sntp"};
-
-static time_source shown_src;
-static uint32_t rtc_written_utc;       // 0 = not written since boot
-static uint32_t rtc_probe_start_us;    // != 0: measuring when the RTC's next second starts
-static uint32_t rtc_probe_value;
-
 // For the tube policy; wraps after 49.7 days, which its comparisons allow for.
 static uint32_t ICACHE_FLASH_ATTR now_ms(void) { return (uint32_t)(mono_us() / 1000u); }
 
@@ -88,10 +74,10 @@ static void ICACHE_FLASH_ATTR report(const local_time *lt) {
     supply_stats st;
     supply_get_stats(&st, true);
     if (st.pulses == last_pulses) st.high_min = st.high_max = 0;   // no pulses: no range
-    os_printf("%04d-%02d-%02d %02d:%02d:%02d %s (%s) | wifi %s | tube %s, pwm high %u..%u ticks, "
+    os_printf("%04d-%02d-%02d %02d:%02d:%02d %s | wifi %s | tube %s, pwm high %u..%u ticks, "
               "+%u pulses | ldr %u, level %u%s | heap %u\n",
               lt->year, lt->month, lt->day, lt->hour, lt->minute, lt->second,
-              lt->abbr, SRC_NAME[shown_src], net_has_ip() ? "up" : "down",
+              lt->abbr, net_has_ip() ? "up" : "down",
               tube_on ? "on" : "off", st.high_min, st.high_max, st.pulses - last_pulses,
               adc_avg16 / 16, brightness, policy.night ? ", night" : "",
               system_get_free_heap_size());
@@ -126,76 +112,22 @@ static void ICACHE_FLASH_ATTR apply_policy(void) {
     if (on != tube_on) set_tube(on);
 }
 
-// Called on each new SNTP second. Writes only shortly after an answer, so the drift of the
-// ESP8266 during a WiFi outage never reaches the RTC, and only at a second boundary, because the
-// write restarts the RTC's second.
-static void ICACHE_FLASH_ATTR rtc_sync(uint32_t utc, uint32_t frac_us) {
-    if (timesync_age_s() > RTC_FRESH_S || frac_us > RTC_PHASE_US) return;
-    if (rtc_written_utc != 0 && utc - rtc_written_utc < RTC_RESYNC_S) return;
-    uint32_t before = 0;
-    const rtc_status st = rtc_read(&before);
-    const bool ok = rtc_write(utc);
-    rtc_written_utc = utc;
-    if (st == RTC_OK) {
-        os_printf("rtc: set to sntp time, rtc was off by %d s, write %s\n", (int)(before - utc),
-                  ok ? "ok" : "FAILED");
-    } else {
-        os_printf("rtc: set to sntp time (rtc was %s), write %s\n",
-                  st == RTC_INVALID ? "invalid" : "not answering", ok ? "ok" : "FAILED");
-    }
-    if (ok) {
-        rtc_probe_start_us = system_get_time() | 1;
-        rtc_probe_value = utc;
-    }
-}
-
-// After a write: how long until the RTC's seconds advance? ~1000 ms means the write restarted
-// its sub-second divider; anything else is the phase error left in the RTC.
-static void ICACHE_FLASH_ATTR rtc_probe(void) {
-    uint32_t now;
-    if (rtc_read(&now) != RTC_OK) return;
-    const uint32_t ms = (system_get_time() - rtc_probe_start_us) / 1000;
-    if (now != rtc_probe_value || ms > 3000) {
-        os_printf("rtc: next second after the write came after %u ms (+%u s)\n", ms,
-                  now - rtc_probe_value);
-        rtc_probe_start_us = 0;
-    }
-}
-
-// SNTP while the last answer is recent, else the RTC, else SNTP time of any age.
-static time_source ICACHE_FLASH_ATTR current_time(uint32_t *utc, uint32_t *frac_us) {
-    uint64_t now = 0;
-    const bool synced = timesync_utc_us(&now);
-    if (!synced || timesync_age_s() >= SNTP_STALE_S) {
-        *frac_us = 0;   // not known
-        if (rtc_read(utc) == RTC_OK && *utc >= UTC_FLOOR) return SRC_RTC;
-        if (!synced) return SRC_NONE;
-    }
-    *utc = (uint32_t)(now / 1000000u);
-    *frac_us = (uint32_t)(now % 1000000u);
-    return SRC_SNTP;
-}
-
 // Redraw when the second changes.
 static void ICACHE_FLASH_ATTR render(void) {
-    if (rtc_probe_start_us) rtc_probe();
-
-    uint32_t utc, frac_us;
-    const time_source src = current_time(&utc, &frac_us);
-    if (src == SRC_NONE) {   // no time yet: numerals, dot blinking at 1 Hz
+    uint64_t now;
+    if (!timesync_now(&now)) {   // no time yet: numerals, dot blinking at 1 Hz
         face_clear(frame);
         face_numerals(frame);
         face_dot(frame, (system_get_time() / 500000) & 1);
         pt6315_write(frame);
         return;
     }
-    if (utc == shown_utc && src == shown_src && !redraw) return;
+    const uint32_t utc = (uint32_t)(now / 1000000u);
+    if (utc == shown_utc && !redraw) return;
     if (utc + 1 == shown_utc) return;   // corrected back a little: hold, do not step back
     redraw = false;
-    const bool first = shown_src != src;
+    const bool first = shown_utc == 0;
     shown_utc = utc;
-    shown_src = src;
-    if (src == SRC_SNTP) rtc_sync(utc, frac_us);
 
     local_time lt;
     tz_local(utc, &settings_tz, &lt);
@@ -208,12 +140,7 @@ static void ICACHE_FLASH_ATTR render(void) {
         tube_policy_update(&policy, night, now_ms());
     }
 
-    if (first) {
-        os_printf("time source %s: ", SRC_NAME[src]);
-        report(&lt);
-    } else if (lt.second == 0) {
-        report(&lt);
-    }
+    if (first || lt.second == 0) report(&lt);
 }
 
 // After an OTA update: confirm once healthy, restart if it does not get there (rollback.h).
@@ -239,6 +166,7 @@ static void ICACHE_FLASH_ATTR frame_tick(void *arg) {
     tick++;
     if (tick % (1000 / FRAME_MS) == 0) check_trial();
     if (tick % (200 / FRAME_MS) == 0) update_brightness();
+    timesync_tick();
     render();
     apply_policy();
 }
@@ -258,22 +186,19 @@ static void ICACHE_FLASH_ATTR on_key2(void) {
 }
 
 void ICACHE_FLASH_ATTR app_get_status(app_status *st) {
-    st->utc = shown_src == SRC_NONE ? 0 : shown_utc;
-    st->source = SRC_NAME[shown_src];
+    st->utc = shown_utc;
     st->tube_on = tube_on;
     st->night = policy.night;
     st->waking = policy.waking;
     st->brightness = brightness;
     st->light = adc_avg16 / 16;
     st->uptime_s = uptime_s();
-    uint64_t now;
-    st->synced = timesync_utc_us(&now);
-    st->sync_age_s = timesync_age_s();
 }
 
 void ICACHE_FLASH_ATTR app_settings_changed(void) {
     redraw = true;          // seconds hand, night window: next frame
     update_brightness();    // fixed level or new step: now
+    ntpd_apply();
 }
 
 // Every 10 ms. A press counts after 4 samples pressed following 4 released (debounce).
@@ -299,14 +224,7 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
     pt6315_init(7);
 
     rtc_init();
-    uint32_t rtc_utc = 0;
-    const rtc_status rs = rtc_read(&rtc_utc);
-    if (rs == RTC_OK) {
-        os_printf("rtc: %u s since 1970 UTC%s\n", rtc_utc,
-                  rtc_utc < UTC_FLOOR ? " (before 2026, ignored)" : "");
-    } else {
-        os_printf("rtc: %s\n", rs == RTC_INVALID ? "time invalid (VLF or bad registers)" : "no answer");
-    }
+    timesync_init();
     settings_load();
     os_printf("settings: night %02u-%02u, wake %u s, brightness %s, step %u, seconds hand %s, "
               "zone %s (%s)\n",
@@ -325,6 +243,7 @@ static void ICACHE_FLASH_ATTR system_ready(void) {
 
     ota_init();   // the tube comes on with the first frame tick, unless it is night
     httpd_init();
+    ntpd_apply();
 }
 
 void ICACHE_FLASH_ATTR user_init(void) {
